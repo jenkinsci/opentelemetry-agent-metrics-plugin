@@ -191,11 +191,15 @@ class ONMonitoringStepRestartTest {
             beforeRestart = awaitMarkers(2);
             // the collector restarted after the first restart waits for the gate
             Files.delete(gate);
+            HeldReconnect.hold();
         });
         sessions.then(j -> {
-            // as in the first session: the agent reconnects to this one, and then to the next
+            // As in the first session, or the agent re-execs its JVM when it reconnects to the next one. The agent
+            // gets the list when it comes online, so it is held until the list has been cleared.
             ExtensionList.lookup(SlaveRestarter.class).clear();
             keepChannelsOpenOnShutdown();
+            HeldReconnect.awaitHeld();
+            HeldReconnect.release();
             WorkflowRun run = build(j);
             awaitNewMarkers(2);
             assertThat(run.isBuilding()).isTrue();
