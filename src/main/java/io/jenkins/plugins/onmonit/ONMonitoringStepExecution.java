@@ -103,6 +103,12 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 	 */
 	private volatile boolean bodyStarted;
 
+	/**
+	 * Set in the constructor, and saved with the program: {@code false} only in executions saved by a version that did
+	 * not record {@link #bodyStarted}, for which {@link #onResume()} has to go by {@link #blocksRestart()} alone.
+	 */
+	private boolean tracksBodyStart;
+
 	ONMonitoringStepExecution(StepContext context, int port, boolean debug, boolean launchCollector, String dashboardUrl, String neAdditionalOptions, String ocAdditionalOptions) {
 		super(context);
 		this.port = port;
@@ -113,6 +119,7 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 		this.ocAdditionalOptions = ocAdditionalOptions;
 		this.neCookie = UUID.randomUUID().toString();
 		this.ocCookie = UUID.randomUUID().toString();
+		this.tracksBodyStart = true;
 	}
 
 	@Override
@@ -211,9 +218,10 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 
 	@Override
 	public void onResume() {
-		if (blocksRestart() && !bodyStarted) {
-			// Jenkins went down while the processes were still being started, which cannot be resumed. Kill them
-			// before failing the step: once it has failed, the enclosing node block may end, and with it the launcher.
+		if (stillStarting(tracksBodyStart, bodyStarted, blocksRestart())) {
+			// Jenkins went down before the body started, while the processes were being started or before the start-up
+			// had even begun, which cannot be resumed. Kill them before failing the step: once it has failed, the
+			// enclosing node block may end, and with it the launcher.
 			run(() -> {
 				cleanUpQuietly(null, "Could not clean up onMonit processes started before a restart");
 				getContext().onFailure(new SynchronousResumeNotSupportedException(getContext()));
@@ -270,6 +278,16 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 			}
 			cleanUpQuietly(null, "Could not clean up after onMonit ended during a restart", launcher);
 		});
+	}
+
+	/**
+	 * Whether {@link #onResume()} finds the step still starting, which cannot be resumed, rather than with its body
+	 * running. Once the body's start is recorded, that decides: {@link #blocksRestart()} is also true while an earlier
+	 * resume restarts the processes, and still false if the controller went down after the start-up was queued but
+	 * before its worker thread ran. Without that record, as in executions saved by earlier versions, it decides.
+	 */
+	static boolean stillStarting(boolean tracksBodyStart, boolean bodyStarted, boolean blocksRestart) {
+		return tracksBodyStart ? !bodyStarted : blocksRestart;
 	}
 
 	private static class Callback extends BodyExecutionCallback.TailCall {
