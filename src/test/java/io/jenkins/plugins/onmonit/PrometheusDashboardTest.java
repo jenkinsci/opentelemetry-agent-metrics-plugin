@@ -11,6 +11,7 @@ import hudson.Functions;
 import hudson.slaves.DumbSlave;
 import io.jenkins.plugins.onmonit.testing.DashboardQueries;
 import io.jenkins.plugins.onmonit.testing.DashboardQueries.LabelValuesQuery;
+import io.jenkins.plugins.onmonit.testing.DashboardQueries.PanelQuery;
 import io.jenkins.plugins.onmonit.testing.DefaultPortLock;
 import io.jenkins.plugins.onmonit.testing.FastScrapeTemplate;
 import io.jenkins.plugins.onmonit.testing.HeldBuilds;
@@ -31,6 +32,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.UnaryOperator;
@@ -56,8 +58,9 @@ import org.testcontainers.utility.MountableFile;
 
 /**
  * Runs a build with the real collector and node_exporter exporting over OTLP/HTTP into a Prometheus reference
- * backend, then runs every query of {@code node-exporter-full-ci.json} against it while the build is still held inside
- * {@code onMonit}. Local-only:
+ * backend, then runs every query of {@code node-exporter-full-ci.json} against it the way Grafana does for the finished
+ * build's dashboard link: instant queries at the build's end time, range queries from its start to its end, with
+ * {@code $__range} set to the build's duration. Local-only:
  * {@code ./mvnw verify -Preal-binaries -Dtest=PrometheusDashboardTest}.
  */
 @Tag("real-binaries")
@@ -83,11 +86,8 @@ class PrometheusDashboardTest {
     /** Upper bound for start-up (uploading and unpacking the binaries, starting otelcol) plus enough samples. */
     private static final Duration READY = Duration.ofSeconds(120);
 
-    /**
-     * A build held inside {@code onMonit}, its dashboard variables, and the time to evaluate queries at: a moment
-     * when Prometheus already had several samples for the build.
-     */
-    private record Build(WorkflowJob job, WorkflowRun run, Map<String, String> vars, Instant evalTime) {}
+    /** A build held inside {@code onMonit} and its dashboard variables. */
+    private record Build(WorkflowJob job, WorkflowRun run, Map<String, String> vars) {}
 
     @BeforeAll
     static void installBinaries() throws Exception {
@@ -131,9 +131,7 @@ class PrometheusDashboardTest {
 
     /**
      * Starts {@code f/p} held inside {@code onMonit}, waits until Prometheus has at least 3 samples within the
-     * dashboard's 10s rate interval, and resolves the dashboard variables for it. Queries are evaluated while the
-     * collector still runs: at build end the collector's shutdown may have marked the series stale, which empties
-     * instant queries.
+     * dashboard's 10s rate interval, and resolves the dashboard variables for it.
      */
     private Build runBuild(JenkinsRule j) throws Exception {
         jenkins = j;
@@ -151,15 +149,13 @@ class PrometheusDashboardTest {
 
         String runSelector = "node_uname_info{cicd_pipeline_run_id=\"" + run.getId() + "\"}";
         String ready = "min(count_over_time(node_load1{cicd_pipeline_run_id=\"" + run.getId() + "\"}[10s])) >= 3";
-        Instant[] evalTime = {null};
         Awaitility.await().atMost(READY).pollInterval(Duration.ofSeconds(1)).untilAsserted(() -> {
             assertThat(run.isBuilding()).as("build still held inside onMonit").isTrue();
-            Instant now = Instant.now();
-            JsonNode body = get("/api/v1/query", Map.of("query", ready, "time", DashboardQueries.promTime(now)));
+            JsonNode body =
+                    get("/api/v1/query", Map.of("query", ready, "time", DashboardQueries.promTime(Instant.now())));
             assertThat(body.path("data").path("result").isEmpty())
                     .as(ready + ": " + body)
                     .isFalse();
-            evalTime[0] = now;
         });
         List<String> workers = labelValues("cicd_worker_id", runSelector);
         assertThat(workers).as("cicd_worker_id of " + runSelector).hasSize(1);
@@ -175,7 +171,7 @@ class PrometheusDashboardTest {
                 "jobid", run.getId(),
                 "jobgroup", folder.getFullName(),
                 "workerid", workers.get(0));
-        return new Build(job, run, vars, evalTime[0]);
+        return new Build(job, run, vars);
     }
 
     /** Releases the held build and checks it succeeds. */
@@ -226,9 +222,17 @@ class PrometheusDashboardTest {
     void allPanelQueriesExecuteAndCoreReturnData(JenkinsRule j) throws Exception {
         Build build = runBuild(j);
         DashboardQueries dashboard = DashboardQueries.load(DashboardQueries.repoDashboard());
-        List<String> exprs = dashboard.panelExprs();
-        assertThat(exprs).hasSize(DashboardQueries.REPO_DASHBOARD_EXPRS);
-        UnaryOperator<String> substitution = dashboard.substitution(build.vars());
+        List<PanelQuery> queries = dashboard.panelQueries();
+        assertThat(queries).hasSize(DashboardQueries.REPO_DASHBOARD_EXPRS);
+        // Evaluated after the build, as for its dashboard link (from=start, to=start+duration): the collector has shut
+        // down by then, and its staleness markers must not empty the stat and gauge panels (#130).
+        finish(build);
+        WorkflowRun run = build.run();
+        String start = DashboardQueries.promTime(Instant.ofEpochMilli(run.getStartTimeInMillis()));
+        String end = DashboardQueries.promTime(Instant.ofEpochMilli(run.getStartTimeInMillis() + run.getDuration()));
+        Map<String, String> vars = new HashMap<>(build.vars());
+        vars.put("__range", Math.max(1, (run.getDuration() + 999) / 1000) + "s");
+        UnaryOperator<String> substitution = dashboard.substitution(vars);
 
         List<String> coverage = new ArrayList<>();
         List<String> errors = new ArrayList<>();
@@ -236,11 +240,14 @@ class PrometheusDashboardTest {
         int hasData = 0;
         int empty = 0;
         int core = 0;
-        for (String expr : exprs) {
+        for (PanelQuery query : queries) {
+            String expr = query.expr();
             String q = substitution.apply(expr);
-            String line = q.replaceAll("\\s*\\n\\s*", " ").strip();
-            JsonNode body =
-                    get("/api/v1/query", Map.of("query", q, "time", DashboardQueries.promTime(build.evalTime())));
+            String line = (query.instant() ? "instant " : "range ")
+                    + q.replaceAll("\\s*\\n\\s*", " ").strip();
+            JsonNode body = query.instant()
+                    ? get("/api/v1/query", Map.of("query", q, "time", end))
+                    : get("/api/v1/query_range", Map.of("query", q, "start", start, "end", end, "step", "2"));
             if (!"success".equals(body.path("status").asText())) {
                 errors.add(body.path("errorType").asText() + ": "
                         + body.path("error").asText() + "\n    " + q);
@@ -261,13 +268,12 @@ class PrometheusDashboardTest {
                 }
             }
         }
-        finish(build);
         Path out = Path.of(System.getProperty("basedir", "."), "target", "dashboard-coverage.txt");
         Files.createDirectories(out.getParent());
         Files.write(out, coverage, StandardCharsets.UTF_8);
         System.out.printf(
                 "Dashboard coverage: %d queries, %d HAS_DATA, %d EMPTY, %d ERROR, %d core (%d empty); see %s%n",
-                exprs.size(), hasData, empty, errors.size(), core, emptyCore.size(), out);
+                queries.size(), hasData, empty, errors.size(), core, emptyCore.size(), out);
 
         assertThat(errors).as("queries Prometheus rejected").isEmpty();
         assertThat(core).as("core queries").isEqualTo(DashboardQueries.REPO_DASHBOARD_CORE_EXPRS);
@@ -275,7 +281,7 @@ class PrometheusDashboardTest {
         // empty core queries fail the test on Linux only; elsewhere they are only reported.
         if ("linux".equals(RemoteComputerInfoRetriever.getOs())) {
             assertThat(emptyCore)
-                    .as("core queries without data while monitoring")
+                    .as("core queries without data for the finished build")
                     .isEmpty();
         } else {
             emptyCore.forEach(

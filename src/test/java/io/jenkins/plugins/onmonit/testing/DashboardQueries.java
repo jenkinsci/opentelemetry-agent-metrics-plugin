@@ -22,6 +22,12 @@ public final class DashboardQueries {
     /** A {@code label_values(<metricSelector>, <label>)} query variable. */
     public record LabelValuesQuery(String variable, String metricSelector, String label) {}
 
+    /**
+     * A panel target's {@code expr}, and whether Grafana runs it as an instant query (a stat or gauge showing one value at
+     * the end of the time range) rather than a range query.
+     */
+    public record PanelQuery(String expr, boolean instant) {}
+
     /** Number of panel {@code expr}s in {@link #repoDashboard()}. */
     public static final int REPO_DASHBOARD_EXPRS = 270;
 
@@ -45,13 +51,13 @@ public final class DashboardQueries {
             Pattern.compile("^\\s*label_values\\((.*),\\s*([A-Za-z_]\\w*)\\s*\\)\\s*$");
     private static final Pattern METRIC = Pattern.compile("\\bnode_\\w+");
 
-    private final List<String> panelExprs;
+    private final List<PanelQuery> panelQueries;
     private final List<LabelValuesQuery> labelValuesVariables;
     private final Map<String, String> fixed;
 
     private DashboardQueries(
-            List<String> panelExprs, List<LabelValuesQuery> labelValuesVariables, Map<String, String> fixed) {
-        this.panelExprs = List.copyOf(panelExprs);
+            List<PanelQuery> panelQueries, List<LabelValuesQuery> labelValuesVariables, Map<String, String> fixed) {
+        this.panelQueries = List.copyOf(panelQueries);
         this.labelValuesVariables = List.copyOf(labelValuesVariables);
         this.fixed = Map.copyOf(fixed);
     }
@@ -63,7 +69,7 @@ public final class DashboardQueries {
 
     public static DashboardQueries load(Path dashboardJson) throws IOException {
         JsonNode root = new ObjectMapper().readTree(dashboardJson.toFile());
-        List<String> exprs = new ArrayList<>();
+        List<PanelQuery> exprs = new ArrayList<>();
         collectExprs(root, exprs);
 
         List<LabelValuesQuery> labelValues = new ArrayList<>();
@@ -85,11 +91,12 @@ public final class DashboardQueries {
         return new DashboardQueries(exprs, labelValues, fixed);
     }
 
-    private static void collectExprs(JsonNode node, List<String> out) {
+    private static void collectExprs(JsonNode node, List<PanelQuery> out) {
         if (node.isObject()) {
             node.fields().forEachRemaining(e -> {
                 if ("expr".equals(e.getKey()) && e.getValue().isTextual()) {
-                    out.add(e.getValue().asText());
+                    out.add(new PanelQuery(
+                            e.getValue().asText(), node.path("instant").asBoolean(false)));
                 } else {
                     collectExprs(e.getValue(), out);
                 }
@@ -101,7 +108,12 @@ public final class DashboardQueries {
 
     /** Every {@code expr} in the dashboard, in document order. */
     public List<String> panelExprs() {
-        return panelExprs;
+        return panelQueries.stream().map(PanelQuery::expr).toList();
+    }
+
+    /** Every {@code expr} in the dashboard with its query type, in document order. */
+    public List<PanelQuery> panelQueries() {
+        return panelQueries;
     }
 
     /** The {@code label_values(...)} query variables, in dashboard order. */

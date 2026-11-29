@@ -5,10 +5,13 @@ import static io.jenkins.plugins.onmonit.testing.DashboardQueries.REPO_DASHBOARD
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.jenkins.plugins.onmonit.testing.DashboardQueries.LabelValuesQuery;
+import io.jenkins.plugins.onmonit.testing.DashboardQueries.PanelQuery;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.function.UnaryOperator;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
 
 class DashboardQueriesTest {
@@ -73,6 +76,29 @@ class DashboardQueriesTest {
         UnaryOperator<String> substitution = q.substitution(VARS);
         assertThat(q.panelExprs())
                 .allSatisfy(e -> assertThat(substitution.apply(e)).isEqualTo(q.substitute(e, VARS)));
+    }
+
+    /**
+     * When the collector shuts down, Prometheus marks every series stale, so an instant query at the end of a finished
+     * build finds no sample for a plain gauge selector. A range selector skips the staleness marker, so every node_*
+     * selector of an instant query must be inside one (e.g. {@code last_over_time(...[$__range])}).
+     */
+    @Test
+    void instantQueriesReadGaugesThroughARangeSelector() throws Exception {
+        Pattern selector = Pattern.compile("\\bnode_\\w+(\\{[^}]*\\})?");
+        List<String> instant = load().panelQueries().stream()
+                .filter(PanelQuery::instant)
+                .map(PanelQuery::expr)
+                .toList();
+        assertThat(instant).isNotEmpty();
+        for (String expr : instant) {
+            Matcher m = selector.matcher(expr);
+            while (m.find()) {
+                assertThat(expr.substring(m.end()))
+                        .as("%s in instant query %s", m.group(), expr)
+                        .startsWith("[");
+            }
+        }
     }
 
     /** {@code String.valueOf(double)} would give {@code 1.763300000123E9}. */
