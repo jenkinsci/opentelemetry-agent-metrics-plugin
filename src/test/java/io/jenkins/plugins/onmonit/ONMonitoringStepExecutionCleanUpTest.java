@@ -1,6 +1,7 @@
 package io.jenkins.plugins.onmonit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.google.common.util.concurrent.ListenableFuture;
 import hudson.FilePath;
@@ -8,16 +9,21 @@ import hudson.Launcher;
 import hudson.model.Result;
 import hudson.model.TaskListener;
 import hudson.util.StreamTaskListener;
+import io.jenkins.plugins.onmonit.exec.ExecRemoteOtelContribProcess;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.Serial;
+import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import org.jenkinsci.plugins.workflow.steps.BodyInvoker;
 import org.jenkinsci.plugins.workflow.steps.StepContext;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /**
  * Stopping the processes when onMonit only knows them by their cookies, as after a controller restart whose process
@@ -25,6 +31,9 @@ import org.junit.jupiter.api.Test;
  * cleanup. The step context is a stub, so that the test can make its lookups fail.
  */
 class ONMonitoringStepExecutionCleanUpTest {
+
+    @TempDir
+    Path tmp;
 
     private final ByteArrayOutputStream log = new ByteArrayOutputStream();
 
@@ -52,6 +61,24 @@ class ONMonitoringStepExecutionCleanUpTest {
         assertThat(log()).contains(Messages.ONMonitoringStep_Stopped());
     }
 
+    /**
+     * Killing the collector through its cookie fails: its config, which holds the OTLP headers, is deleted anyway, and
+     * the kill's failure is still thrown.
+     */
+    @Test
+    void configIsDeletedWhenKillByCookieFails() throws Exception {
+        Path workspace = Files.createDirectories(tmp.resolve("ws"));
+        Stub context = new Stub(failingLauncher(), () -> new FilePath(workspace.toFile()));
+        ONMonitoringStepExecution execution = execution(context);
+        Path config = Files.createDirectories(tmp.resolve("ws@tmp"))
+                .resolve(ExecRemoteOtelContribProcess.configFileName(ocCookie(execution)));
+        Files.writeString(config, "headers: {}\n");
+        assertThatThrownBy(() -> execution.stop(new Exception("stopped")))
+                .isInstanceOf(IOException.class)
+                .hasMessage("kill failed");
+        assertThat(config).doesNotExist();
+    }
+
     private static ONMonitoringStepExecution execution(StepContext context) {
         return new ONMonitoringStepExecution(context, 9100, false, true, null, null, null);
     }
@@ -64,6 +91,24 @@ class ONMonitoringStepExecutionCleanUpTest {
                 kills.add(modelEnvVars);
             }
         };
+    }
+
+    /** A launcher whose kills fail, as over a closed channel. */
+    private Launcher failingLauncher() {
+        return new Launcher.DecoratedLauncher(new Launcher.LocalLauncher(listener)) {
+            @Override
+            public void kill(Map<String, String> modelEnvVars) throws IOException {
+                kills.add(modelEnvVars);
+                throw new IOException("kill failed");
+            }
+        };
+    }
+
+    /** The collector's cookie, which is private: after a restart, it is all that is left to find the collector by. */
+    private static String ocCookie(ONMonitoringStepExecution execution) throws ReflectiveOperationException {
+        Field cookie = ONMonitoringStepExecution.class.getDeclaredField("ocCookie");
+        cookie.setAccessible(true);
+        return (String) cookie.get(execution);
     }
 
     private String log() {
