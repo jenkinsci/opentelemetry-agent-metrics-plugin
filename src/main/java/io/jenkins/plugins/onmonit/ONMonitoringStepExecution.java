@@ -525,7 +525,8 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 
 	/**
 	 * Stops each process with {@code launcher}, through its environment cookie if it has no field. Each is stopped
-	 * even if stopping the other fails; the first failure is thrown, with the second added as suppressed.
+	 * even if stopping the other fails, and the config of a collector killed through its cookie is deleted even if the
+	 * kill fails; the first failure is thrown, with the others added as suppressed.
 	 *
 	 * @param tmpDir looks up the workspace's temporary directory, in which a collector killed through its cookie (after
 	 *     a controller restart, for example) left its config, or {@code null} to leave it.
@@ -543,24 +544,37 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 		} catch (Exception e) {
 			failure = e;
 		}
+		boolean byCookie = otelContrib == null;
 		try {
 			if (otelContrib != null) {
 				otelContrib.stop(listener, launcher);
 				otelContrib = null;
 			} else {
 				killByCookie(launcher, ExecRemoteOtelContribProcess.PROC_COOKIE_NAME, ocCookie);
-				deleteConfigByCookie(tmpDir);
 			}
 		} catch (Exception e) {
-			if (failure == null) {
-				failure = e;
-			} else {
-				failure.addSuppressed(e);
+			failure = addFailure(failure, e);
+		}
+		if (byCookie) {
+			// Even if the kill failed: the config holds the OTLP headers.
+			try {
+				deleteConfigByCookie(tmpDir);
+			} catch (Exception e) {
+				failure = addFailure(failure, e);
 			}
 		}
 		if (failure != null) {
 			throw failure;
 		}
+	}
+
+	/** Returns {@code failure}, or {@code e} if there is none yet, with {@code e} added to {@code failure} as suppressed. */
+	private static Exception addFailure(@CheckForNull Exception failure, Exception e) {
+		if (failure == null) {
+			return e;
+		}
+		failure.addSuppressed(e);
+		return failure;
 	}
 
 	/**
