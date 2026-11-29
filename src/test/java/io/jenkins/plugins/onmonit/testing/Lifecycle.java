@@ -3,6 +3,9 @@ package io.jenkins.plugins.onmonit.testing;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import hudson.model.Slave;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
@@ -14,8 +17,26 @@ public final class Lifecycle {
 
     private Lifecycle() {}
 
+    /**
+     * Whether process {@code pid} is running. A zombie, which has exited but was not reaped by its parent, is not,
+     * although {@link ProcessHandle#isAlive()} says it is. Stand-ins become zombies on an agent whose JVM re-execs
+     * itself when it reconnects (as {@code UnixSlaveRestarter} does), as the new JVM does not reap the children of the
+     * old one.
+     */
     public static boolean alive(long pid) {
-        return ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false);
+        return ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false) && !zombie(pid);
+    }
+
+    /** Whether {@code /proc/<pid>/status} says the process is a zombie; {@code false} without {@code /proc}. */
+    private static boolean zombie(long pid) {
+        try {
+            return Files.readAllLines(Path.of("/proc", Long.toString(pid), "status")).stream()
+                    .filter(line -> line.startsWith("State:"))
+                    .anyMatch(line -> line.substring("State:".length()).trim().startsWith("Z"));
+        } catch (IOException | UncheckedIOException e) {
+            // no /proc, or the process is gone
+            return false;
+        }
     }
 
     /** Asserts that each stand-in and its launcher (if any) is alive. */
