@@ -493,9 +493,22 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 			return;
 		}
 		TaskListener listener = getContext().get(TaskListener.class);
-		FilePath workspace = getWorkspace();
-		stopProcesses(listener, getLauncher(), workspace != null ? WorkspaceList.tempDir(workspace) : null);
+		stopProcesses(listener, getLauncher(), this::workspaceTempDir);
 		listener.getLogger().println(Messages.ONMonitoringStep_Stopped());
+	}
+
+	/** The workspace's temporary directory, in which the collector's config lies. */
+	@CheckForNull
+	private FilePath workspaceTempDir() throws IOException, InterruptedException {
+		FilePath workspace = getWorkspace();
+		return workspace != null ? WorkspaceList.tempDir(workspace) : null;
+	}
+
+	/** Looks up the directory in which the collector's config lies; it may be {@code null}. */
+	@FunctionalInterface
+	private interface TempDirLookup {
+		@CheckForNull
+		FilePath get() throws IOException, InterruptedException;
 	}
 
 	/**
@@ -514,10 +527,10 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 	 * Stops each process with {@code launcher}, through its environment cookie if it has no field. Each is stopped
 	 * even if stopping the other fails; the first failure is thrown, with the second added as suppressed.
 	 *
-	 * @param tmpDir the workspace's temporary directory, in which a collector killed through its cookie (after a
-	 *     controller restart, for example) left its config, or {@code null} to leave it.
+	 * @param tmpDir looks up the workspace's temporary directory, in which a collector killed through its cookie (after
+	 *     a controller restart, for example) left its config, or {@code null} to leave it.
 	 */
-	private synchronized void stopProcesses(TaskListener listener, Launcher launcher, @CheckForNull FilePath tmpDir)
+	private synchronized void stopProcesses(TaskListener listener, Launcher launcher, @CheckForNull TempDirLookup tmpDir)
 			throws Exception {
 		Exception failure = null;
 		try {
@@ -536,11 +549,7 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 				otelContrib = null;
 			} else {
 				killByCookie(launcher, ExecRemoteOtelContribProcess.PROC_COOKIE_NAME, ocCookie);
-				// The process field is gone, and with it the config's name: delete it by the name the cookie gives.
-				// The config holds the OTLP headers, usually an Authorization token.
-				if (tmpDir != null) {
-					tmpDir.child(ExecRemoteOtelContribProcess.configFileName(ocCookie)).delete();
-				}
+				deleteConfigByCookie(tmpDir);
 			}
 		} catch (Exception e) {
 			if (failure == null) {
@@ -551,6 +560,30 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 		}
 		if (failure != null) {
 			throw failure;
+		}
+	}
+
+	/**
+	 * Deletes the config of a collector killed through its cookie. Its process field is gone, and with it the config's
+	 * name, so this uses the name the cookie gives. The config holds the OTLP headers, usually an Authorization token.
+	 *
+	 * <p>Only the directory lookup is allowed to fail: it does when the agent is offline, and a build that only lost
+	 * metrics must not fail at the end for that. The kills before it need no more than a launcher, which is then one
+	 * that does nothing.
+	 */
+	private void deleteConfigByCookie(@CheckForNull TempDirLookup lookup) throws IOException, InterruptedException {
+		if (lookup == null) {
+			return;
+		}
+		FilePath tmpDir;
+		try {
+			tmpDir = lookup.get();
+		} catch (IOException e) {
+			LOGGER.log(Level.WARNING, "Could not look up the workspace to delete the onMonit collector config", e);
+			return;
+		}
+		if (tmpDir != null) {
+			tmpDir.child(ExecRemoteOtelContribProcess.configFileName(ocCookie)).delete();
 		}
 	}
 
