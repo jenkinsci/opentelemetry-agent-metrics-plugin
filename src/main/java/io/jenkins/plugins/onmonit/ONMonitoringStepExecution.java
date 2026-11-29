@@ -97,6 +97,9 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 	 * that is also true while {@link #onResume()} restarts the processes, so if the controller goes down hard during
 	 * that restart, the next resume must not take the body for one that never started. {@code false} in executions
 	 * saved before this field was added, which then resume as before.
+	 *
+	 * <p>Set by {@link Callback#onStart} as the body launches, on the CPS VM thread, which also saves the program: every
+	 * saved program that contains the body has it set, and one saved before the body launched does not.
 	 */
 	private volatile boolean bodyStarted;
 
@@ -132,7 +135,6 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 				if (!stopping) {
 					getContext().newBodyInvoker().
 							withCallback(new Callback(this)).start();
-					bodyStarted = true;
 					return;
 				}
 			}
@@ -279,6 +281,11 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 
 		Callback (ONMonitoringStepExecution execution) {
 			this.execution = execution;
+		}
+
+		@Override
+		public void onStart(StepContext context) {
+			execution.bodyStarted = true;
 		}
 
 		@Override
