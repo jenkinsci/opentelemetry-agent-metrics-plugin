@@ -33,7 +33,8 @@ Usage
   * The first run downloads the releases from GitHub into `~/.cache/onmonit-test-binaries`.
     A cached file is trusted if it is not empty; delete the directory to download again.
   * `PrometheusDashboardTest` needs Docker. Without Docker, and on Windows, it is skipped.
-    It runs every query of `node-exporter-full-ci.json` against Prometheus and writes the results to `target/dashboard-coverage.txt`.
+    It runs every query of `node-exporter-full-ci.json` against Prometheus for the finished build, as its dashboard link does
+    (instant queries at the build's end, range queries over the build), and writes the results to `target/dashboard-coverage.txt`.
     Use `-Donmonit.test.prometheus.image=<image>` to choose the Prometheus image
     and `-Donmonit.test.prometheus.config=<path to prometheus.yml>` to choose its configuration.
 * Tests annotated with `@Disabled` describe the correct behaviour for known plugin bugs.
