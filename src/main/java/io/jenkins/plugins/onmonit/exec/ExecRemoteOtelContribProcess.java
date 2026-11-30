@@ -144,13 +144,34 @@ public class ExecRemoteOtelContribProcess implements RemoteOtelContribProcess {
 	@Override
 	public void stop(TaskListener listener, Launcher launcher) throws IOException, InterruptedException {
 		stopped = true;
-		// Kills again when called again: a launch still in progress when stop() was first called may have completed since.
-		if (started) {
-			launcher.kill(envOverrides);
+		// The temporary files are deleted even if the kill fails: the config holds the OTLP headers. The first
+		// failure is thrown, with the others added as suppressed.
+		Exception failure = null;
+		try {
+			// Kills again when called again: a launch still in progress when stop() was first called may have completed since.
+			if (started) {
+				launcher.kill(envOverrides);
+			}
+		} catch (IOException | InterruptedException e) {
+			failure = e;
 		}
-		temp.child(configTmpChild).delete();
-		if (executableTmpChild != null) {
-			executableTmpChild.delete();
+		try {
+			temp.child(configTmpChild).delete();
+			if (executableTmpChild != null) {
+				executableTmpChild.delete();
+			}
+		} catch (IOException | InterruptedException e) {
+			if (failure == null) {
+				failure = e;
+			} else {
+				failure.addSuppressed(e);
+			}
+		}
+		if (failure instanceof InterruptedException interrupted) {
+			throw interrupted;
+		}
+		if (failure instanceof IOException io) {
+			throw io;
 		}
 	}
 
