@@ -17,9 +17,11 @@ import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import org.awaitility.Awaitility;
 import org.jenkinsci.plugins.workflow.steps.BodyInvoker;
 import org.jenkinsci.plugins.workflow.steps.StepContext;
 import org.junit.jupiter.api.Test;
@@ -40,7 +42,7 @@ class ONMonitoringStepExecutionCleanUpTest {
     private final TaskListener listener = new StreamTaskListener(log, StandardCharsets.UTF_8);
 
     /** The cookie environments the launcher was asked to kill. */
-    private final List<Map<String, String>> kills = new ArrayList<>();
+    private final List<Map<String, String>> kills = new CopyOnWriteArrayList<>();
 
     /**
      * The workspace cannot be looked up, as when the agent is offline: the processes are still killed through their
@@ -77,6 +79,31 @@ class ONMonitoringStepExecutionCleanUpTest {
                 .isInstanceOf(IOException.class)
                 .hasMessage("kill failed");
         assertThat(config).doesNotExist();
+    }
+
+    /**
+     * After a controller restart, restarting the processes fails because the step context can no longer provide the
+     * listener, as once the enclosing {@code node} block has ended. The restart then stops the processes with the
+     * launcher and workspace it looked up at its start: the collector, known only by its cookie, has its config deleted
+     * as well.
+     */
+    @Test
+    void restartFallbackDeletesConfig() throws Exception {
+        Path workspace = Files.createDirectories(tmp.resolve("ws"));
+        Stub context = new Stub(recordingLauncher(), () -> new FilePath(workspace.toFile()));
+        ONMonitoringStepExecution execution = execution(context);
+        Path config = Files.createDirectories(tmp.resolve("ws@tmp"))
+                .resolve(ExecRemoteOtelContribProcess.configFileName(ocCookie(execution)));
+        Files.writeString(config, "headers: {}\n");
+        // the body was running when the controller went down
+        Field bodyStarted = ONMonitoringStepExecution.class.getDeclaredField("bodyStarted");
+        bodyStarted.setAccessible(true);
+        bodyStarted.setBoolean(execution, true);
+        context.listenerGone = true;
+        execution.onResume();
+        Awaitility.await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertThat(config)
+                .doesNotExist());
+        assertThat(context.failure).isNull();
     }
 
     private static ONMonitoringStepExecution execution(StepContext context) {
@@ -131,7 +158,10 @@ class ONMonitoringStepExecutionCleanUpTest {
 
         private final transient WorkspaceLookup workspace;
 
-        private Throwable failure;
+        private volatile Throwable failure;
+
+        /** Set to make the listener lookup fail, as it does once the enclosing {@code node} block has ended. */
+        private volatile boolean listenerGone;
 
         Stub(Launcher launcher, WorkspaceLookup workspace) {
             this.launcher = launcher;
@@ -141,6 +171,9 @@ class ONMonitoringStepExecutionCleanUpTest {
         @Override
         public <T> T get(Class<T> key) throws IOException, InterruptedException {
             if (key == TaskListener.class) {
+                if (listenerGone) {
+                    throw new IOException("cannot find current thread");
+                }
                 return key.cast(listener);
             }
             if (key == Launcher.class) {
