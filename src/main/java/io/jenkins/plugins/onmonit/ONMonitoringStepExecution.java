@@ -23,6 +23,7 @@ import hudson.slaves.WorkspaceList;
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.Serial;
+import java.io.Serializable;
 import java.io.StringWriter;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -38,7 +39,9 @@ import java.util.logging.Logger;
  * <p>Detecting the agent, transferring binaries and waiting for both processes to become ready can take many seconds,
  * so it runs on a worker thread ({@link GeneralNonBlockingStepExecution}) rather than the CPS VM thread, which would
  * otherwise block every other {@code parallel} branch of the build (#126). {@link #stop(Throwable)} may therefore run
- * concurrently with a startup in progress; see {@link #cleanUp()}.
+ * concurrently with a startup in progress; see {@link #cleanUp()}. For the same reason, stopping the processes once the
+ * body has ended runs on a worker thread as well, after which the step completes with the body's outcome (#149); see
+ * {@link BodyCallback}.
  */
 public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution implements LauncherProvider {
 
@@ -109,6 +112,15 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 	 */
 	private boolean tracksBodyStart;
 
+	/**
+	 * How the body ended, saved with the program from the moment it ended until the step completes. The processes are
+	 * stopped on a worker thread before the step completes; if the controller goes down meanwhile, {@link #onResume()}
+	 * finishes that instead of restarting the processes for a body that has already ended. {@code null} while the body
+	 * runs, and always in executions that use the legacy {@link Callback}.
+	 */
+	@CheckForNull
+	private volatile BodyOutcome bodyOutcome;
+
 	ONMonitoringStepExecution(StepContext context, int port, boolean debug, boolean launchCollector, String dashboardUrl, String neAdditionalOptions, String ocAdditionalOptions) {
 		super(context);
 		this.port = port;
@@ -141,7 +153,7 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 			synchronized (this) {
 				if (!stopping) {
 					getContext().newBodyInvoker().
-							withCallback(new Callback(this)).start();
+							withCallback(new BodyCallback(this)).start();
 					return;
 				}
 			}
@@ -220,6 +232,13 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 
 	@Override
 	public void onResume() {
+		BodyOutcome outcome = bodyOutcome;
+		if (outcome != null) {
+			// Jenkins went down after the body had ended, while the processes were being stopped: there is nothing to
+			// restart, just finish stopping them (those of an inbound agent may still be running) and complete the step.
+			run(() -> finishBody(outcome));
+			return;
+		}
 		if (stillStarting(tracksBodyStart, bodyStarted, blocksRestart())) {
 			// Jenkins went down before the body started, while the processes were being started or before the start-up
 			// had even begun, which cannot be resumed. Kill them before failing the step: once it has failed, the
@@ -296,6 +315,13 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 		return tracksBodyStart ? !bodyStarted : blocksRestart;
 	}
 
+	/**
+	 * Used by executions saved before {@link BodyCallback} replaced it, which still refer to it: stops the processes on
+	 * the CPS VM thread once the body has ended.
+	 *
+	 * @deprecated use {@link BodyCallback}.
+	 */
+	@Deprecated
 	private static class Callback extends BodyExecutionCallback.TailCall {
 
 		@Serial
@@ -323,6 +349,108 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 	private synchronized void onBodyEnd() throws Exception {
 		bodyEnded = true;
 		cleanUp();
+	}
+
+	/**
+	 * Records the start and the end of the body, and stops the processes once it has ended. Its methods run on the CPS
+	 * VM thread, which runs every branch of the build, so stopping the processes, which may wait on a slow agent
+	 * channel or a process that is slow to exit, is handed to a worker thread, as {@link
+	 * GeneralNonBlockingStepExecution.TailCall} does. That class cannot be used here: it is bound to the execution
+	 * without saving the body's outcome, which {@link #onResume()} needs after a restart during the cleanup.
+	 */
+	private static class BodyCallback extends BodyExecutionCallback {
+
+		@Serial
+		private static final long serialVersionUID = 1L;
+
+		private final ONMonitoringStepExecution execution;
+
+		BodyCallback(ONMonitoringStepExecution execution) {
+			this.execution = execution;
+		}
+
+		@Override
+		public void onStart(StepContext context) {
+			execution.bodyStarted = true;
+		}
+
+		@Override
+		public void onSuccess(StepContext context, Object result) {
+			execution.endBody(new BodyOutcome(result, null));
+		}
+
+		@Override
+		public void onFailure(StepContext context, Throwable t) {
+			execution.endBody(new BodyOutcome(null, t));
+		}
+
+	}
+
+	/**
+	 * Runs on the CPS VM thread when the body has ended: records how, so that it is saved with the program, and has a
+	 * worker thread stop the processes and complete the step. Setting {@link #bodyEnded} under the lock has a restart
+	 * still in progress stop its own processes, as with {@link #onBodyEnd()}.
+	 */
+	private void endBody(BodyOutcome outcome) {
+		synchronized (this) {
+			bodyEnded = true;
+			bodyOutcome = outcome;
+		}
+		run(() -> finishBody(outcome));
+	}
+
+	/**
+	 * Runs on a worker thread: stops the processes, then completes the step with the body's outcome. As with {@link
+	 * GeneralNonBlockingStepExecution.TailCall}, a failure to stop them fails a step whose body succeeded, and is
+	 * added to the failure of one whose body failed. If {@link #stop(Throwable)} came first, it has completed the step
+	 * already.
+	 */
+	private void finishBody(BodyOutcome outcome) {
+		Throwable cleanUpFailure = null;
+		try {
+			cleanUp();
+		} catch (Throwable t) {
+			cleanUpFailure = t;
+		}
+		if (stopping) {
+			if (cleanUpFailure != null) {
+				LOGGER.log(Level.FINE, "Could not stop the onMonit processes after the step was stopped", cleanUpFailure);
+			}
+			return;
+		}
+		outcome.complete(getContext(), cleanUpFailure);
+	}
+
+	/** How the body ended: with a result, or with a failure. */
+	private static final class BodyOutcome implements Serializable {
+
+		@Serial
+		private static final long serialVersionUID = 1L;
+
+		/** The body's result, passed on as is; saved with the program like any other value the program holds. */
+		@CheckForNull
+		private final Object result;
+
+		@CheckForNull
+		private final Throwable failure;
+
+		BodyOutcome(@CheckForNull Object result, @CheckForNull Throwable failure) {
+			this.result = result;
+			this.failure = failure;
+		}
+
+		void complete(StepContext context, @CheckForNull Throwable cleanUpFailure) {
+			if (failure != null) {
+				if (cleanUpFailure != null && cleanUpFailure != failure) {
+					failure.addSuppressed(cleanUpFailure);
+				}
+				context.onFailure(failure);
+			} else if (cleanUpFailure != null) {
+				context.onFailure(cleanUpFailure);
+			} else {
+				context.onSuccess(result);
+			}
+		}
 	}
 
 	static FilePath tempDir(FilePath ws) throws IOException, InterruptedException {

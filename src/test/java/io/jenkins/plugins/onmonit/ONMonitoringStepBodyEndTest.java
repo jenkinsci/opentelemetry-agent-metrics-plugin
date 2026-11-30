@@ -1,0 +1,231 @@
+package io.jenkins.plugins.onmonit;
+
+import static io.jenkins.plugins.onmonit.testing.JenkinsFixtures.globalEnv;
+import static org.assertj.core.api.Assertions.assertThat;
+
+import hudson.ExtensionList;
+import hudson.FilePath;
+import hudson.Launcher;
+import hudson.model.TaskListener;
+import io.jenkins.plugins.onmonit.util.ComputerInfo;
+import java.time.Duration;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
+import org.awaitility.Awaitility;
+import org.awaitility.core.ConditionTimeoutException;
+import org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition;
+import org.jenkinsci.plugins.workflow.job.WorkflowJob;
+import org.jenkinsci.plugins.workflow.job.WorkflowRun;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.jvnet.hudson.test.JenkinsRule;
+import org.jvnet.hudson.test.junit.jupiter.JenkinsSessionExtension;
+
+/**
+ * Stopping the processes once the body of {@code onMonit} has ended (#149). The processes are in-JVM fakes whose
+ * node_exporter can be made to wait in {@code stop()}, as a kill does over a slow agent channel or for a process that
+ * is slow to exit, so that the tests can tell where and when that cleanup runs.
+ */
+class ONMonitoringStepBodyEndTest {
+
+    @RegisterExtension
+    private final JenkinsSessionExtension sessions = new JenkinsSessionExtension();
+
+    @BeforeEach
+    void setUp() {
+        HeldStop.reset();
+    }
+
+    @AfterEach
+    void tearDown() {
+        HeldStop.reset();
+    }
+
+    /**
+     * While the cleanup at the end of one {@code parallel} branch's body waits, another branch carries on: like
+     * starting the processes (#126), stopping them must not hold the CPS VM thread, which runs every branch.
+     */
+    @Test
+    void parallelBranchRunsWhileBodyEndCleanupWaits() throws Throwable {
+        sessions.then(j -> {
+            WorkflowJob job = job(j, "node {\n"
+                    + "parallel a: { onMonit { echo 'a-body' }; echo 'a-after' },\n"
+                    + "b: { waitUntil(initialRecurrencePeriod: 200) { fileExists 'go' }; echo 'b-ran' }\n"
+                    + "}");
+            HeldStop.hold();
+            WorkflowRun run = job.scheduleBuild2(0).waitForStart();
+            try {
+                HeldStop.awaitEntered();
+                j.jenkins.getWorkspaceFor(job).child("go").write("x", "UTF-8");
+                try {
+                    Awaitility.await()
+                            .atMost(Duration.ofSeconds(30))
+                            .until(() -> JenkinsRule.getLog(run).contains("b-ran"));
+                } catch (ConditionTimeoutException e) {
+                    throw new AssertionError(
+                            "Branch b did not carry on while branch a's cleanup waited; build log:\n"
+                                    + JenkinsRule.getLog(run),
+                            e);
+                }
+                assertThat(JenkinsRule.getLog(run)).doesNotContain("a-after");
+            } finally {
+                HeldStop.release();
+            }
+            j.assertBuildStatusSuccess(j.waitForCompletion(run));
+            j.assertLogContains("a-after", run);
+        });
+    }
+
+    /**
+     * The controller goes down while the processes are being stopped after the body has ended: once it is back, the
+     * cleanup is finished and the step completes, rather than the processes being restarted for a body that has
+     * already ended and the step waiting for it forever.
+     */
+    @Test
+    void restartDuringBodyEndCleanupCompletesStep() throws Throwable {
+        sessions.then(j -> {
+            WorkflowJob job = job(j, "node {\nonMonit { echo 'inside' }\necho 'after-onMonit'\n}");
+            HeldStop.hold();
+            job.scheduleBuild2(0).waitForStart();
+            HeldStop.awaitEntered();
+        });
+        sessions.then(j -> {
+            try {
+                WorkflowRun run = j.jenkins.getItemByFullName("p", WorkflowJob.class).getBuildByNumber(1);
+                try {
+                    Awaitility.await().atMost(Duration.ofSeconds(60)).until(() -> !run.isBuilding());
+                } catch (ConditionTimeoutException e) {
+                    throw new AssertionError("Build still running after the restart; build log:\n"
+                            + JenkinsRule.getLog(run), e);
+                }
+                j.assertBuildStatusSuccess(run);
+                j.assertLogContains("after-onMonit", run);
+                String log = JenkinsRule.getLog(run);
+                assertThat(log.split(Pattern.quote(Messages.ONMonitoringStep_Started()), -1))
+                        .as("processes started once, not restarted after the body had ended")
+                        .hasSize(2);
+            } finally {
+                HeldStop.release();
+            }
+        });
+    }
+
+    private static WorkflowJob job(JenkinsRule j, String script) throws Exception {
+        globalEnv(j, "OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4317");
+        ExtensionList.lookup(RemoteNodeExporterProcessFactory.class).add(0, new FakeNodeExporterFactory());
+        ExtensionList.lookup(RemoteOtelContribProcessFactory.class).add(0, new FakeOtelContribFactory());
+        WorkflowJob job = j.createProject(WorkflowJob.class, "p");
+        job.setDefinition(new CpsFlowDefinition(script, true));
+        return job;
+    }
+
+    /** Makes the fake node_exporter's {@code stop()} wait until released, once armed. */
+    static final class HeldStop {
+
+        private static volatile CountDownLatch entered;
+        private static volatile CountDownLatch release;
+
+        private HeldStop() {}
+
+        static void reset() {
+            CountDownLatch r = release;
+            if (r != null) {
+                r.countDown();
+            }
+            entered = null;
+            release = null;
+        }
+
+        static void hold() {
+            entered = new CountDownLatch(1);
+            release = new CountDownLatch(1);
+        }
+
+        static void awaitEntered() throws InterruptedException {
+            assertThat(entered.await(2, TimeUnit.MINUTES))
+                    .as("node_exporter stop() entered")
+                    .isTrue();
+        }
+
+        static void release() {
+            release.countDown();
+        }
+
+        static void pass() throws InterruptedException {
+            CountDownLatch e = entered;
+            CountDownLatch r = release;
+            if (e == null || r == null) {
+                return;
+            }
+            e.countDown();
+            r.await(2, TimeUnit.MINUTES);
+        }
+    }
+
+    private static final class FakeNodeExporterFactory extends RemoteNodeExporterProcessFactory {
+
+        @Override
+        public String getDisplayName() {
+            return "fake node_exporter";
+        }
+
+        @Override
+        public boolean isSupported(Launcher launcher, TaskListener listener, ComputerInfo info) {
+            return true;
+        }
+
+        @Override
+        public RemoteNodeExporterProcess create(
+                LauncherProvider launcherProvider,
+                TaskListener listener,
+                ComputerInfo info,
+                FilePath temp,
+                String envCookie,
+                String additionalOptions,
+                boolean debug) {
+            return new RemoteNodeExporterProcess() {
+                @Override
+                public void start(TaskListener listener, int port) {}
+
+                @Override
+                public void stop(TaskListener listener) throws InterruptedException {
+                    HeldStop.pass();
+                }
+            };
+        }
+    }
+
+    private static final class FakeOtelContribFactory extends RemoteOtelContribProcessFactory {
+
+        @Override
+        public String getDisplayName() {
+            return "fake otelcol-contrib";
+        }
+
+        @Override
+        public boolean isSupported(Launcher launcher, TaskListener listener, ComputerInfo info) {
+            return true;
+        }
+
+        @Override
+        public RemoteOtelContribProcess create(
+                LauncherProvider launcherProvider,
+                TaskListener listener,
+                ComputerInfo info,
+                FilePath temp,
+                String envCookie,
+                String additionalOptions,
+                boolean debug) {
+            return new RemoteOtelContribProcess() {
+                @Override
+                public void start(TaskListener listener, String config) {}
+
+                @Override
+                public void stop(TaskListener listener) {}
+            };
+        }
+    }
+}
