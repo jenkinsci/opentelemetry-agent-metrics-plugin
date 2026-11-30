@@ -162,16 +162,18 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 	 * that the remote kill calls are not cut short, and restored afterwards.
 	 */
 	private void cleanUpQuietly(@CheckForNull String buildLogLine, String failureMessage) {
-		cleanUpQuietly(buildLogLine, failureMessage, null);
+		cleanUpQuietly(buildLogLine, failureMessage, null, null);
 	}
 
 	/**
 	 * Like {@link #cleanUpQuietly(String, String)}, but if the cleanup fails, stops the processes with
-	 * {@code fallback} (unless {@code null}), see {@link #stopWith(Launcher)}. The step context resolves everything through the
-	 * CPS thread of the enclosing {@code node} body, so once that block has ended every lookup, including the one for
-	 * the launcher, fails with {@code IOException: cannot find current thread}; a launcher obtained earlier still works.
+	 * {@code fallback} (unless {@code null}), see {@link #stopWith(Launcher, FilePath)}. The step context resolves
+	 * everything through the CPS thread of the enclosing {@code node} body, so once that block has ended every lookup,
+	 * including the ones for the launcher and the workspace, fails with {@code IOException: cannot find current
+	 * thread}; a launcher and a temporary directory obtained earlier still work.
 	 */
-	private void cleanUpQuietly(@CheckForNull String buildLogLine, String failureMessage, @CheckForNull Launcher fallback) {
+	private void cleanUpQuietly(@CheckForNull String buildLogLine, String failureMessage, @CheckForNull Launcher fallback,
+			@CheckForNull FilePath fallbackTmpDir) {
 		boolean interrupted = Thread.interrupted();
 		try {
 			if (buildLogLine != null) {
@@ -187,7 +189,7 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 			} else {
 				LOGGER.log(Level.FINE, failureMessage + "; stopping the processes with the restart's launcher", x);
 				try {
-					stopWith(fallback);
+					stopWith(fallback, fallbackTmpDir);
 				} catch (Exception killFailure) {
 					if (killFailure instanceof InterruptedException) {
 						interrupted = true;
@@ -233,15 +235,19 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 		// down while an earlier resume was restarting them: blocksRestart() is then true, but the body was running.
 		run(() -> {
 			// Kept for the cleanups below: if the enclosing node block ends during the restart, the step context can no
-			// longer provide a launcher, and without one the processes launched here would be left running.
+			// longer provide a launcher, and without one the processes launched here would be left running. The same
+			// goes for the workspace's temporary directory, from which a collector killed by its cookie has its config
+			// deleted.
 			Launcher launcher = null;
+			FilePath tmpDir = null;
 			try {
 				launcher = getLauncher();
+				tmpDir = workspaceTempDir();
 				cleanUp();
 				initRemoteProcesses();
 			} catch (InterruptedException e) {
 				// stop() interrupted the restart. Like doStart(), kill what was launched so far before passing it on.
-				cleanUpQuietly(null, "Could not clean up after an interrupted onMonit restart", launcher);
+				cleanUpQuietly(null, "Could not clean up after an interrupted onMonit restart", launcher, tmpDir);
 				throw e;
 			} catch (Exception x) {
 				boolean ended;
@@ -253,12 +259,12 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 					// for, which is why it failed: no warning, just stop whatever was launched after that kill. The failure
 					// may still have had a cause of its own, so record it.
 					LOGGER.log(Level.FINE, "onMonit restart failed after the step had ended", x);
-					cleanUpQuietly(null, "Could not clean up after onMonit ended during a failed restart", launcher);
+					cleanUpQuietly(null, "Could not clean up after onMonit ended during a failed restart", launcher, tmpDir);
 					return;
 				}
 				// Losing metrics must not interrupt a body that may have been running for hours: stop what was started,
 				// then warn and carry on. Clean up first, as the listener lookup fails once the node block has ended.
-				cleanUpQuietly(null, "Could not clean up after a failed onMonit restart", launcher);
+				cleanUpQuietly(null, "Could not clean up after a failed onMonit restart", launcher, tmpDir);
 				try {
 					TaskListener listener = getListener();
 					x.printStackTrace(listener.getLogger());
@@ -276,7 +282,7 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 					return;
 				}
 			}
-			cleanUpQuietly(null, "Could not clean up after onMonit ended during a restart", launcher);
+			cleanUpQuietly(null, "Could not clean up after onMonit ended during a restart", launcher, tmpDir);
 		});
 	}
 
@@ -538,14 +544,14 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 
 	/**
 	 * Like {@link #cleanUp()}, but without the step context: stops both processes with {@code launcher}, including
-	 * deleting their temporary files, and forgets them. Without the workspace, a collector killed through its cookie
-	 * keeps its config.
+	 * deleting their temporary files, and forgets them. A collector killed through its cookie has its config deleted
+	 * from {@code tmpDir}, the workspace's temporary directory, unless that is {@code null}.
 	 */
-	private synchronized void stopWith(Launcher launcher) throws Exception {
+	private synchronized void stopWith(Launcher launcher, @CheckForNull FilePath tmpDir) throws Exception {
 		if (!launchCollector) {
 			return;
 		}
-		stopProcesses(TaskListener.NULL, launcher, null);
+		stopProcesses(TaskListener.NULL, launcher, tmpDir != null ? () -> tmpDir : null);
 	}
 
 	/**
