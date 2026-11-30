@@ -16,10 +16,12 @@ import io.jenkins.plugins.onmonit.testing.StandIns;
 import io.jenkins.plugins.onmonit.util.ComputerInfo;
 import io.jenkins.plugins.onmonit.util.RemoteComputerInfoRetriever;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -114,6 +116,32 @@ class ExecRemoteOtelContribProcessTest {
         assertThat(Files.readString(config)).isEqualTo("receivers: {}\n");
         oc.stop(listener);
         assertThat(config).doesNotExist();
+    }
+
+    /**
+     * Killing the collector fails, as over a closed channel: its config, which holds the OTLP headers, is deleted
+     * anyway, and the kill's failure is still thrown.
+     */
+    @Test
+    void configIsDeletedWhenKillFails() throws Exception {
+        String cookie = "test-cookie-" + System.nanoTime();
+        ExecRemoteOtelContribProcess oc = process(cookie, "");
+        Path config = tmp.resolve("ws@tmp").resolve(ExecRemoteOtelContribProcess.configFileName(cookie));
+        oc.start(listener, "receivers: {}\n");
+        try {
+            Launcher failingKill = new Launcher.DecoratedLauncher(new Launcher.LocalLauncher(listener)) {
+                @Override
+                public void kill(Map<String, String> modelEnvVars) throws IOException {
+                    throw new IOException("kill failed");
+                }
+            };
+            assertThatThrownBy(() -> oc.stop(listener, failingKill))
+                    .isInstanceOf(IOException.class)
+                    .hasMessage("kill failed");
+            assertThat(config).doesNotExist();
+        } finally {
+            oc.stop(listener);
+        }
     }
 
     private ExecRemoteOtelContribProcess process(String option) throws Exception {
