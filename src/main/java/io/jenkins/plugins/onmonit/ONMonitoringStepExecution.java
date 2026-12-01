@@ -246,7 +246,7 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 			if (fallback == null) {
 				LOGGER.log(Level.WARNING, failureMessage, x);
 			} else {
-				LOGGER.log(Level.FINE, failureMessage + "; stopping the processes with the restart's launcher", x);
+				LOGGER.log(Level.FINE, failureMessage + "; stopping the processes with the launcher looked up earlier", x);
 				try {
 					stopWith(fallback, fallbackTmpDir);
 				} catch (Exception killFailure) {
