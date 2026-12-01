@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import hudson.ExtensionList;
 import hudson.FilePath;
 import hudson.Launcher;
+import hudson.model.Result;
 import hudson.model.TaskListener;
 import io.jenkins.plugins.onmonit.util.ComputerInfo;
 import java.time.Duration;
@@ -107,6 +108,34 @@ class ONMonitoringStepBodyEndTest {
                 assertThat(log.split(Pattern.quote(Messages.ONMonitoringStep_Started()), -1))
                         .as("processes started once, not restarted after the body had ended")
                         .hasSize(2);
+            } finally {
+                HeldStop.release();
+            }
+        });
+    }
+
+    /**
+     * The build is aborted while the processes are being stopped after the body has ended: the abort neither waits for
+     * the cleanup, which would hold the CPS VM thread and so every branch, nor is dropped, so the step fails and what
+     * follows it does not run. The cleanup carries on by itself.
+     */
+    @Test
+    void abortDuringBodyEndCleanupDoesNotWaitForIt() throws Throwable {
+        sessions.then(j -> {
+            WorkflowJob job = job(j, "node {\nonMonit { echo 'inside' }\necho 'after-onMonit'\n}");
+            HeldStop.hold();
+            WorkflowRun run = job.scheduleBuild2(0).waitForStart();
+            try {
+                HeldStop.awaitEntered();
+                run.doStop();
+                try {
+                    Awaitility.await().atMost(Duration.ofSeconds(30)).until(() -> !run.isBuilding());
+                } catch (ConditionTimeoutException e) {
+                    throw new AssertionError(
+                            "The abort waited for the cleanup; build log:\n" + JenkinsRule.getLog(run), e);
+                }
+                j.assertBuildStatus(Result.ABORTED, run);
+                j.assertLogNotContains("after-onMonit", run);
             } finally {
                 HeldStop.release();
             }
