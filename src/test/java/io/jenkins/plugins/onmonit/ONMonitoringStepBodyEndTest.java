@@ -113,12 +113,29 @@ class ONMonitoringStepBodyEndTest {
         });
     }
 
+    /**
+     * A body's last value need not be serialisable: the step passes it on, but does not save it with the program while
+     * the processes are stopped, as a {@link java.util.regex.Matcher} could not be saved.
+     */
+    @Test
+    void bodyWithNonSerializableResult() throws Throwable {
+        sessions.then(j -> {
+            WorkflowJob job = job(j, "node {\nonMonit(launchCollector: false) { 'abc' =~ /b/ }\necho 'after'\n}", false);
+            WorkflowRun run = j.buildAndAssertSuccess(job);
+            j.assertLogContains("after", run);
+        });
+    }
+
     private static WorkflowJob job(JenkinsRule j, String script) throws Exception {
+        return job(j, script, true);
+    }
+
+    private static WorkflowJob job(JenkinsRule j, String script, boolean sandbox) throws Exception {
         globalEnv(j, "OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4317");
         ExtensionList.lookup(RemoteNodeExporterProcessFactory.class).add(0, new FakeNodeExporterFactory());
         ExtensionList.lookup(RemoteOtelContribProcessFactory.class).add(0, new FakeOtelContribFactory());
         WorkflowJob job = j.createProject(WorkflowJob.class, "p");
-        job.setDefinition(new CpsFlowDefinition(script, true));
+        job.setDefinition(new CpsFlowDefinition(script, sandbox));
         return job;
     }
 
