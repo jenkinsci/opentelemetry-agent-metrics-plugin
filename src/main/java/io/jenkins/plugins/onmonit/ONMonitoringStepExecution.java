@@ -514,8 +514,9 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 	 * added to the failure of one whose body failed.
 	 *
 	 * <p>If {@link #stop(Throwable)} comes before this has started, it stops the processes itself, and this returns at
-	 * once. If it comes later, it fails the step and interrupts this thread, which may cut the kills short. They are then retried, with the launcher and temporary directory looked up first, as the step context can
-	 * no longer provide them once the enclosing {@code node} block has ended.
+	 * once. If it comes later, it fails the step and interrupts this thread, which may cut the kills short, making
+	 * {@link #cleanUp()} throw. They are then retried, with the launcher and temporary directory looked up first, as
+	 * the step context can no longer provide them once the enclosing {@code node} block has ended.
 	 */
 	private void finishBody(BodyOutcome outcome) {
 		try {
@@ -555,9 +556,11 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 				return;
 			}
 		}
-		if (cleanUpFailure != null) {
-			LOGGER.log(Level.FINE, "onMonit was stopped while stopping its processes", cleanUpFailure);
+		if (cleanUpFailure == null) {
+			// Done before the interrupt could cut it short.
+			return;
 		}
+		LOGGER.log(Level.FINE, "onMonit was stopped while stopping its processes", cleanUpFailure);
 		cleanUpQuietly(null, "Could not clean up after onMonit was stopped while stopping its processes", launcher, tmpDir);
 	}
 

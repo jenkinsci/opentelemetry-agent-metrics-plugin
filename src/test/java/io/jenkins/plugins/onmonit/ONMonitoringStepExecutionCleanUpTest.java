@@ -26,6 +26,9 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Pattern;
 import org.awaitility.Awaitility;
 import org.jenkinsci.plugins.workflow.steps.BodyInvoker;
 import org.jenkinsci.plugins.workflow.steps.StepContext;
@@ -169,6 +172,52 @@ class ONMonitoringStepExecutionCleanUpTest {
         } finally {
             busy.countDown();
             pool.shutdown();
+        }
+    }
+
+    /**
+     * The build is aborted while the body-end cleanup runs, but the cleanup gets done regardless: it is not run
+     * again, which would repeat the kills and log the processes as stopped twice.
+     */
+    @Test
+    void abortDuringSuccessfulBodyEndCleanupDoesNotRepeatIt() throws Exception {
+        Path workspace = Files.createDirectories(tmp.resolve("ws"));
+        AtomicReference<ONMonitoringStepExecution> holder = new AtomicReference<>();
+        Exception cause = new Exception("aborted");
+        Launcher abortingOnFirstKill = new Launcher.DecoratedLauncher(new Launcher.LocalLauncher(listener)) {
+            @Override
+            public void kill(Map<String, String> modelEnvVars) throws IOException, InterruptedException {
+                if (kills.isEmpty()) {
+                    try {
+                        holder.get().stop(cause);
+                    } catch (Exception e) {
+                        throw new IOException(e);
+                    }
+                }
+                kills.add(modelEnvVars);
+            }
+        };
+        Stub context = new Stub(abortingOnFirstKill, () -> new FilePath(workspace.toFile()));
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            ONMonitoringStepExecution execution =
+                    new ONMonitoringStepExecution(context, 9100, false, true, null, null, null) {
+                        @Override
+                        ExecutorService bodyEndExecutor() {
+                            return pool;
+                        }
+                    };
+            holder.set(execution);
+            endBody(execution);
+            pool.shutdown();
+            assertThat(pool.awaitTermination(10, TimeUnit.SECONDS)).isTrue();
+            assertThat(kills).hasSize(2);
+            assertThat(log().split(Pattern.quote(Messages.ONMonitoringStep_Stopped()), -1))
+                    .as("stopped logged once")
+                    .hasSize(2);
+            assertThat(context.failure).isSameAs(cause);
+        } finally {
+            pool.shutdownNow();
         }
     }
 
