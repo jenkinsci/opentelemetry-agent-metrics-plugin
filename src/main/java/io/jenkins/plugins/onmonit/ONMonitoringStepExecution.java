@@ -4,7 +4,10 @@ import edu.umd.cs.findbugs.annotations.CheckForNull;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import hudson.EnvVars;
+import hudson.model.Computer;
 import hudson.model.TaskListener;
+import hudson.security.ACL;
+import hudson.security.ACLContext;
 import io.jenkins.plugins.onmonit.exec.ExecRemoteNodeExporterProcess;
 import io.jenkins.plugins.onmonit.exec.ExecRemoteOtelContribProcess;
 import io.jenkins.plugins.onmonit.util.AvailablePortRetriever;
@@ -12,6 +15,7 @@ import io.jenkins.plugins.onmonit.util.ComputerInfo;
 import io.jenkins.plugins.onmonit.util.RemoteComputerInfoRetriever;
 import jenkins.model.Jenkins;
 import org.apache.commons.lang3.StringUtils;
+import org.springframework.security.core.Authentication;
 import org.jenkinsci.plugins.workflow.steps.BodyExecutionCallback;
 import org.jenkinsci.plugins.workflow.steps.GeneralNonBlockingStepExecution;
 import org.jenkinsci.plugins.workflow.steps.StepContext;
@@ -30,6 +34,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.Future;
 import java.util.concurrent.Semaphore;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -85,6 +90,16 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 	private transient volatile RemoteOtelContribProcess otelContrib = null;
 
 	/**
+	 * Guards {@link #stopping}, {@link #bodyEnded}, {@link #bodyOutcome}, {@link #bodyEndCleanup} and {@link
+	 * #completed}, and the decisions taken on them: whether to start the body, whether a restart stops its own
+	 * processes, and whether the body-end cleanup or {@link #stop(Throwable)} completes the step. Unlike the
+	 * execution's own monitor, which {@link #cleanUp()} holds while it kills the processes, possibly over a slow agent
+	 * channel, it is only ever held briefly, so that the CPS VM thread, which takes it in {@link #stop(Throwable)} and
+	 * {@link #endBody}, never waits for a kill. Recreated by {@link #readResolve()}.
+	 */
+	private transient Object flags = new Object();
+
+	/**
 	 * Set by {@link #stop(Throwable)} before it interrupts a startup in progress. A startup that finishes launching
 	 * after this is set cleans up itself instead of running the body.
 	 */
@@ -122,6 +137,16 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 	@CheckForNull
 	private volatile BodyOutcome bodyOutcome;
 
+	/**
+	 * The worker stopping the processes once the body has ended, which {@link #stop(Throwable)} cancels. Tracked here
+	 * rather than through {@link #run}, whose single task a restart or the start-up may still be using.
+	 */
+	@CheckForNull
+	private transient Future<?> bodyEndCleanup;
+
+	/** Set when the body-end cleanup has completed the step, after which {@link #stop(Throwable)} has nothing to do. */
+	private transient boolean completed;
+
 	ONMonitoringStepExecution(StepContext context, int port, boolean debug, boolean launchCollector, String dashboardUrl, String neAdditionalOptions, String ocAdditionalOptions) {
 		super(context);
 		this.port = port;
@@ -133,6 +158,11 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 		this.neCookie = UUID.randomUUID().toString();
 		this.ocCookie = UUID.randomUUID().toString();
 		this.tracksBodyStart = true;
+	}
+
+	protected Object readResolve() {
+		flags = new Object();
+		return this;
 	}
 
 	@Override
@@ -151,7 +181,7 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 			addActionOnce();
 			// Check and start under the lock stop() sets the flag with, so a concurrent stop() either prevents the
 			// body from starting or comes after it. Starting the body only queues it on the CPS VM thread.
-			synchronized (this) {
+			synchronized (flags) {
 				if (!stopping) {
 					getContext().newBodyInvoker().
 							withCallback(new BodyCallback(this)).start();
@@ -220,8 +250,20 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 
 	@Override
 	public void stop(@NonNull Throwable cause) throws Exception {
-		synchronized (this) {
+		synchronized (flags) {
+			if (completed) {
+				// The body ended and its cleanup has completed the step: nothing left to stop.
+				return;
+			}
 			stopping = true;
+			if (bodyEndCleanup != null) {
+				// The body has ended and a worker is stopping the processes. Cancelled under the lock, so that it sees
+				// the interrupt once it sees the flag; it then finishes the cleanup itself, without completing the
+				// step. Waiting for it here would hold the CPS VM thread for as long as a kill takes.
+				bodyEndCleanup.cancel(true);
+				super.stop(cause);
+				return;
+			}
 		}
 		try {
 			// Interrupts a startup in progress (which then cleans up itself as well) and fails the step.
@@ -237,7 +279,10 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 		if (outcome != null) {
 			// Jenkins went down after the body had ended, while the processes were being stopped: there is nothing to
 			// restart, just finish stopping them (those of an inbound agent may still be running) and complete the step.
-			run(() -> finishBody(outcome));
+			synchronized (flags) {
+				bodyEnded = true;
+				startBodyEndCleanup(outcome);
+			}
 			return;
 		}
 		if (stillStarting(tracksBodyStart, bodyStarted, blocksRestart())) {
@@ -262,7 +307,7 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 			FilePath tmpDir = null;
 			try {
 				launcher = getLauncher();
-				tmpDir = restartTempDir();
+				tmpDir = fallbackTempDir();
 				cleanUp();
 				initRemoteProcesses();
 			} catch (InterruptedException e) {
@@ -271,7 +316,7 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 				throw e;
 			} catch (Exception x) {
 				boolean ended;
-				synchronized (this) {
+				synchronized (flags) {
 					ended = bodyEnded || stopping;
 				}
 				if (ended) {
@@ -295,9 +340,9 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 				}
 				return;
 			}
-			// Checked under the lock onBodyEnd() sets the flag with: either it comes later and stops the processes
-			// itself, or they are stopped here.
-			synchronized (this) {
+			// Checked under the lock the body's end sets the flag with: either it comes later and its cleanup stops the
+			// processes, which are registered by now, or they are stopped here.
+			synchronized (flags) {
 				if (!bodyEnded && !stopping) {
 					return;
 				}
@@ -346,9 +391,14 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 
 	}
 
-	/** Stops the processes once the body has ended, and has a restart still in progress stop its own. */
-	private synchronized void onBodyEnd() throws Exception {
-		bodyEnded = true;
+	/**
+	 * Stops the processes once the body has ended, on the CPS VM thread, for executions saved with the legacy {@link
+	 * Callback}, and has a restart still in progress stop its own.
+	 */
+	private void onBodyEnd() throws Exception {
+		synchronized (flags) {
+			bodyEnded = true;
+		}
 		cleanUp();
 	}
 
@@ -389,37 +439,67 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 
 	/**
 	 * Runs on the CPS VM thread when the body has ended: records how, so that it is saved with the program, and has a
-	 * worker thread stop the processes and complete the step. Setting {@link #bodyEnded} under the lock has a restart
-	 * still in progress stop its own processes, as with {@link #onBodyEnd()}.
+	 * worker thread stop the processes and complete the step. Only takes {@link #flags}, which no kill holds. Setting
+	 * {@link #bodyEnded} under it has a restart still in progress stop its own processes.
 	 */
 	private void endBody(BodyOutcome outcome) {
-		synchronized (this) {
+		synchronized (flags) {
 			bodyEnded = true;
 			bodyOutcome = outcome;
+			if (stopping) {
+				// stop() came first: it has failed the step and stopped the processes.
+				return;
+			}
+			startBodyEndCleanup(outcome);
 		}
-		run(() -> finishBody(outcome));
+	}
+
+	/** Has a worker thread run {@link #finishBody}, as the build's user, like {@link #run}. Called under {@link #flags}. */
+	private void startBodyEndCleanup(BodyOutcome outcome) {
+		Authentication auth = Jenkins.getAuthentication2();
+		bodyEndCleanup = Computer.threadPoolForRemoting.submit(() -> {
+			try (ACLContext ignored = ACL.as2(auth)) {
+				finishBody(outcome);
+			}
+		});
 	}
 
 	/**
 	 * Runs on a worker thread: stops the processes, then completes the step with the body's outcome. As with {@link
 	 * GeneralNonBlockingStepExecution.TailCall}, a failure to stop them fails a step whose body succeeded, and is
-	 * added to the failure of one whose body failed. If {@link #stop(Throwable)} came first, it has completed the step
-	 * already.
+	 * added to the failure of one whose body failed.
+	 *
+	 * <p>If {@link #stop(Throwable)} comes first, it fails the step and interrupts this thread, which may cut the kills
+	 * short. They are then retried, with the launcher and temporary directory looked up first, as the step context can
+	 * no longer provide them once the enclosing {@code node} block has ended.
 	 */
 	private void finishBody(BodyOutcome outcome) {
+		Launcher launcher = null;
+		FilePath tmpDir = null;
 		Throwable cleanUpFailure = null;
 		try {
+			// Only needed if stop() interrupts the cleanup; cleanUp() looks them up again otherwise.
+			try {
+				launcher = getLauncher();
+				tmpDir = fallbackTempDir();
+			} catch (IOException e) {
+				LOGGER.log(Level.FINE, "Could not look up the launcher for the onMonit body-end cleanup", e);
+			}
 			cleanUp();
 		} catch (Throwable t) {
 			cleanUpFailure = t;
 		}
-		if (stopping) {
-			if (cleanUpFailure != null) {
-				LOGGER.log(Level.FINE, "Could not stop the onMonit processes after the step was stopped", cleanUpFailure);
+		synchronized (flags) {
+			if (!stopping) {
+				completed = true;
+				outcome.complete(getContext(), cleanUpFailure);
+				return;
 			}
-			return;
 		}
-		outcome.complete(getContext(), cleanUpFailure);
+		if (cleanUpFailure != null) {
+			LOGGER.log(Level.FINE, "onMonit was stopped while stopping its processes", cleanUpFailure);
+		}
+		cleanUpQuietly(null, "Could not clean up after onMonit was stopped while stopping its processes", launcher, tmpDir);
 	}
 
 	/** How the body ended: with a result, or with a failure. */
@@ -670,20 +750,21 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 	}
 
 	/**
-	 * The workspace's temporary directory, looked up at the start of a restart for the cleanups that may need it once
-	 * the step context can no longer provide it. {@code null} without processes to restart, and if the lookup fails
+	 * The workspace's temporary directory, looked up at the start of a restart or of the body-end cleanup for the
+	 * cleanups that may need it once the step context can no longer provide it, see {@link #cleanUpQuietly(String,
+	 * String, Launcher, FilePath)}. {@code null} without processes to stop, and if the lookup fails
 	 * (the workspace lookup throws while the agent is offline, unlike the launcher lookup), in which case a collector
 	 * killed through its cookie keeps its config, as with {@link #deleteConfigByCookie}.
 	 */
 	@CheckForNull
-	private FilePath restartTempDir() throws InterruptedException {
+	private FilePath fallbackTempDir() throws InterruptedException {
 		if (!launchCollector) {
 			return null;
 		}
 		try {
 			return workspaceTempDir();
 		} catch (IOException e) {
-			LOGGER.log(Level.FINE, "Could not look up the workspace for an onMonit restart", e);
+			LOGGER.log(Level.FINE, "Could not look up the workspace for an onMonit cleanup", e);
 			return null;
 		}
 	}
