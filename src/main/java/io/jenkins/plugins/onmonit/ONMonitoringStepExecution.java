@@ -47,7 +47,8 @@ import java.util.logging.Logger;
  * otherwise block every other {@code parallel} branch of the build (#126). {@link #stop(Throwable)} may therefore run
  * concurrently with a startup in progress; see {@link #cleanUp()}. For the same reason, stopping the processes once the
  * body has ended runs on a worker thread as well, after which the step completes with the body's outcome (#149); see
- * {@link BodyCallback}.
+ * {@link BodyCallback}. The flags the threads share have a lock of their own, {@link #flags}, which no kill holds, so
+ * that the body's end and an abort during the body-end cleanup never wait for a kill on the CPS VM thread.
  */
 public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution implements LauncherProvider {
 
@@ -117,8 +118,9 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 	 * that restart, the next resume must not take the body for one that never started. {@code false} in executions
 	 * saved before this field was added, which then resume as before.
 	 *
-	 * <p>Set by {@link Callback#onStart} as the body launches, on the CPS VM thread, which also saves the program: every
-	 * saved program that contains the body has it set, and one saved before the body launched does not.
+	 * <p>Set by {@link BodyCallback#onStart} (or, in executions saved with it, the legacy {@link Callback#onStart}) as
+	 * the body launches, on the CPS VM thread, which also saves the program: every saved program that contains the body
+	 * has it set, and one saved before the body launched does not.
 	 */
 	private volatile boolean bodyStarted;
 
@@ -320,9 +322,10 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 					ended = bodyEnded || stopping;
 				}
 				if (ended) {
-					// The step is ending anyway, and onBodyEnd() may have killed the processes this restart was waiting
-					// for, which is why it failed: no warning, just stop whatever was launched after that kill. The failure
-					// may still have had a cause of its own, so record it.
+					// The step is ending anyway, and the body-end cleanup (finishBody(), or onBodyEnd() with the legacy
+					// Callback) may have killed the processes this restart was waiting for, which is why it failed: no
+					// warning, just stop whatever was launched after that kill. The failure may still have had a cause of
+					// its own, so record it.
 					LOGGER.log(Level.FINE, "onMonit restart failed after the step had ended", x);
 					cleanUpQuietly(null, "Could not clean up after onMonit ended during a failed restart", launcher, tmpDir);
 					return;
@@ -654,8 +657,8 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 	}
 
 	/**
-	 * Records {@code ne} again once it has been started. A cleanup that ran meanwhile (for example {@link #onBodyEnd()}
-	 * during a restart) stopped it before it was running and cleared the field, so without this the cleanup that
+	 * Records {@code ne} again once it has been started. A cleanup that ran meanwhile (for example the body-end
+	 * cleanup, {@link #finishBody} or the legacy {@link #onBodyEnd()}, during a restart) stopped it before it was running and cleared the field, so without this the cleanup that
 	 * follows could only kill the process by its cookie and would leave its temporary files behind.
 	 */
 	private synchronized void register(RemoteNodeExporterProcess ne) {
