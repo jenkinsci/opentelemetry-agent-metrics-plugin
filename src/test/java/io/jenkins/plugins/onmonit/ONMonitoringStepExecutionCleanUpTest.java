@@ -13,7 +13,9 @@ import io.jenkins.plugins.onmonit.exec.ExecRemoteOtelContribProcess;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.Serial;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -21,6 +23,9 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import org.awaitility.Awaitility;
 import org.jenkinsci.plugins.workflow.steps.BodyInvoker;
 import org.jenkinsci.plugins.workflow.steps.StepContext;
@@ -127,6 +132,54 @@ class ONMonitoringStepExecutionCleanUpTest {
                 .doesNotContain(Messages.ONMonitoringStep_CouldNotRestartProcesses())
                 .doesNotContain("agent offline");
         assertThat(context.failure).isNull();
+    }
+
+    /**
+     * The build is aborted after the body has ended but before the worker that is to stop the processes has started:
+     * cancelled, it never runs, so {@code stop()} stops them itself, the collector's config included.
+     */
+    @Test
+    void abortBeforeBodyEndCleanupStartsStopsProcesses() throws Exception {
+        Path workspace = Files.createDirectories(tmp.resolve("ws"));
+        Stub context = new Stub(recordingLauncher(), () -> new FilePath(workspace.toFile()));
+        CountDownLatch busy = new CountDownLatch(1);
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            // Keeps the pool's only thread busy, so that the body-end cleanup stays queued.
+            pool.submit(() -> {
+                busy.await();
+                return null;
+            });
+            ONMonitoringStepExecution execution =
+                    new ONMonitoringStepExecution(context, 9100, false, true, null, null, null) {
+                        @Override
+                        ExecutorService bodyEndExecutor() {
+                            return pool;
+                        }
+                    };
+            Path config = Files.createDirectories(tmp.resolve("ws@tmp"))
+                    .resolve(ExecRemoteOtelContribProcess.configFileName(ocCookie(execution)));
+            Files.writeString(config, "headers: {}\n");
+            endBody(execution);
+            Exception cause = new Exception("aborted");
+            execution.stop(cause);
+            assertThat(kills).hasSize(2);
+            assertThat(config).doesNotExist();
+            assertThat(context.failure).isSameAs(cause);
+        } finally {
+            busy.countDown();
+            pool.shutdown();
+        }
+    }
+
+    /** Ends the body successfully, as the body callback does, which is private. */
+    private static void endBody(ONMonitoringStepExecution execution) throws ReflectiveOperationException {
+        Class<?> outcomeType = Class.forName(ONMonitoringStepExecution.class.getName() + "$BodyOutcome");
+        Constructor<?> outcome = outcomeType.getDeclaredConstructor(Object.class, Throwable.class);
+        outcome.setAccessible(true);
+        Method endBody = ONMonitoringStepExecution.class.getDeclaredMethod("endBody", outcomeType);
+        endBody.setAccessible(true);
+        endBody.invoke(execution, outcome.newInstance("result", null));
     }
 
     private static ONMonitoringStepExecution execution(StepContext context) {

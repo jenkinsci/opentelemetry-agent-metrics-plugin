@@ -34,6 +34,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import java.util.concurrent.Semaphore;
 import java.util.logging.Level;
@@ -91,8 +92,8 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 	private transient volatile RemoteOtelContribProcess otelContrib = null;
 
 	/**
-	 * Guards {@link #stopping}, {@link #bodyEnded}, {@link #bodyOutcome}, {@link #bodyEndCleanup} and {@link
-	 * #completed}, and the decisions taken on them: whether to start the body, whether a restart stops its own
+	 * Guards {@link #stopping}, {@link #bodyEnded}, {@link #bodyOutcome}, {@link #bodyEndCleanup}, {@link
+	 * #bodyEndCleanupStarted} and {@link #completed}, and the decisions taken on them: whether to start the body, whether a restart stops its own
 	 * processes, and whether the body-end cleanup or {@link #stop(Throwable)} completes the step. Unlike the
 	 * execution's own monitor, which {@link #cleanUp()} holds while it kills the processes, possibly over a slow agent
 	 * channel, it is only ever held briefly, so that the CPS VM thread, which takes it in {@link #stop(Throwable)} and
@@ -145,6 +146,13 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 	 */
 	@CheckForNull
 	private transient Future<?> bodyEndCleanup;
+
+	/**
+	 * Set by {@link #finishBody} once it has got past its check of {@link #stopping}, after which it stops the processes
+	 * whatever happens. Until then, cancelling {@link #bodyEndCleanup} may keep it from ever running, so {@link
+	 * #stop(Throwable)} stops them itself.
+	 */
+	private transient boolean bodyEndCleanupStarted;
 
 	/** Set when the body-end cleanup has completed the step, after which {@link #stop(Throwable)} has nothing to do. */
 	private transient boolean completed;
@@ -259,12 +267,17 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 			}
 			stopping = true;
 			if (bodyEndCleanup != null) {
-				// The body has ended and a worker is stopping the processes. Cancelled under the lock, so that it sees
-				// the interrupt once it sees the flag; it then finishes the cleanup itself, without completing the
-				// step. Waiting for it here would hold the CPS VM thread for as long as a kill takes.
+				// The body has ended and a worker is to stop the processes. Cancelled under the lock, so that it sees
+				// the interrupt once it sees the flag.
 				bodyEndCleanup.cancel(true);
-				super.stop(cause);
-				return;
+				if (bodyEndCleanupStarted) {
+					// It finishes the cleanup itself, without completing the step. Waiting for it here would hold the
+					// CPS VM thread for as long as a kill takes.
+					super.stop(cause);
+					return;
+				}
+				// It had not started: cancelled, it never will, or it returns at its first check. Stop the processes
+				// here, while the step context can still provide what that takes.
 			}
 		}
 		try {
@@ -460,11 +473,16 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 	/** Has a worker thread run {@link #finishBody}, as the build's user, like {@link #run}. Called under {@link #flags}. */
 	private void startBodyEndCleanup(BodyOutcome outcome) {
 		Authentication auth = Jenkins.getAuthentication2();
-		bodyEndCleanup = Computer.threadPoolForRemoting.submit(() -> {
+		bodyEndCleanup = bodyEndExecutor().submit(() -> {
 			try (ACLContext ignored = ACL.as2(auth)) {
 				finishBody(outcome);
 			}
 		});
+	}
+
+	/** The threads the body-end cleanup runs on; tests may delay it. */
+	ExecutorService bodyEndExecutor() {
+		return Computer.threadPoolForRemoting;
 	}
 
 	/**
@@ -472,11 +490,18 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 	 * GeneralNonBlockingStepExecution.TailCall}, a failure to stop them fails a step whose body succeeded, and is
 	 * added to the failure of one whose body failed.
 	 *
-	 * <p>If {@link #stop(Throwable)} comes first, it fails the step and interrupts this thread, which may cut the kills
-	 * short. They are then retried, with the launcher and temporary directory looked up first, as the step context can
+	 * <p>If {@link #stop(Throwable)} comes before this has started, it stops the processes itself, and this returns at
+	 * once. If it comes later, it fails the step and interrupts this thread, which may cut the kills short. They are then retried, with the launcher and temporary directory looked up first, as the step context can
 	 * no longer provide them once the enclosing {@code node} block has ended.
 	 */
 	private void finishBody(BodyOutcome outcome) {
+		synchronized (flags) {
+			if (stopping) {
+				// stop() came before this started, and has stopped the processes itself.
+				return;
+			}
+			bodyEndCleanupStarted = true;
+		}
 		Launcher launcher = null;
 		FilePath tmpDir = null;
 		Throwable cleanUpFailure = null;
