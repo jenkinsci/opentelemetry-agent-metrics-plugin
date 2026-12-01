@@ -17,6 +17,8 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 
 public class ExecRemoteOtelContribProcess implements RemoteOtelContribProcess {
@@ -144,35 +146,60 @@ public class ExecRemoteOtelContribProcess implements RemoteOtelContribProcess {
 	@Override
 	public void stop(TaskListener listener, Launcher launcher) throws IOException, InterruptedException {
 		stopped = true;
-		// The temporary files are deleted even if the kill fails: the config holds the OTLP headers. The first
-		// failure is thrown, with the others added as suppressed.
-		Exception failure = null;
+		// The temporary files are deleted whatever the kill throws, an unchecked exception from a dropped channel too:
+		// the config holds the OTLP headers. Each delete is tried on its own, so that a failed one (a file locked on
+		// Windows, say) does not keep the other file.
+		List<Exception> failures = new ArrayList<>();
 		try {
 			// Kills again when called again: a launch still in progress when stop() was first called may have completed since.
 			if (started) {
 				launcher.kill(envOverrides);
 			}
-		} catch (IOException | InterruptedException e) {
-			failure = e;
+		} catch (Exception e) {
+			failures.add(e);
 		}
+		delete(temp.child(configTmpChild), failures);
+		if (executableTmpChild != null) {
+			delete(executableTmpChild, failures);
+		}
+		throwFirst(failures);
+	}
+
+	private static void delete(FilePath file, List<Exception> failures) {
 		try {
-			temp.child(configTmpChild).delete();
-			if (executableTmpChild != null) {
-				executableTmpChild.delete();
-			}
-		} catch (IOException | InterruptedException e) {
-			if (failure == null) {
-				failure = e;
-			} else {
-				failure.addSuppressed(e);
+			file.delete();
+		} catch (Exception e) {
+			failures.add(e);
+		}
+	}
+
+	/**
+	 * Throws the first of {@code failures}, if any, with the others added as suppressed. An {@link
+	 * InterruptedException} is thrown in preference, as catching it cleared the thread's interrupt status.
+	 */
+	static void throwFirst(List<Exception> failures) throws IOException, InterruptedException {
+		if (failures.isEmpty()) {
+			return;
+		}
+		Exception first = failures.stream()
+				.filter(InterruptedException.class::isInstance)
+				.findFirst()
+				.orElse(failures.get(0));
+		for (Exception other : failures) {
+			if (other != first) {
+				first.addSuppressed(other);
 			}
 		}
-		if (failure instanceof InterruptedException interrupted) {
+		if (first instanceof InterruptedException interrupted) {
 			throw interrupted;
 		}
-		if (failure instanceof IOException io) {
+		if (first instanceof IOException io) {
 			throw io;
 		}
+		if (first instanceof RuntimeException runtime) {
+			throw runtime;
+		}
+		throw new IOException(first);
 	}
 
 }
