@@ -2,6 +2,7 @@ package io.jenkins.plugins.onmonit;
 
 import edu.umd.cs.findbugs.annotations.CheckForNull;
 import edu.umd.cs.findbugs.annotations.NonNull;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import hudson.EnvVars;
 import hudson.model.TaskListener;
 import io.jenkins.plugins.onmonit.exec.ExecRemoteNodeExporterProcess;
@@ -427,9 +428,14 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 		@Serial
 		private static final long serialVersionUID = 1L;
 
-		/** The body's result, passed on as is; saved with the program like any other value the program holds. */
+		/**
+		 * The body's result, passed on as is. Not saved with the program, as it need not be serialisable (a
+		 * {@code Matcher}, say, or a {@code JsonSlurper} map), just as {@code CpsStepContext} does not save its outcome:
+		 * a step whose cleanup is cut short by a controller restart completes with {@code null}.
+		 */
+		@SuppressFBWarnings(value = "SE_TRANSIENT_FIELD_NOT_RESTORED", justification = "Not restored on purpose, see above")
 		@CheckForNull
-		private final Object result;
+		private final transient Object result;
 
 		@CheckForNull
 		private final Throwable failure;
