@@ -154,6 +154,12 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 	 */
 	private transient boolean bodyEndCleanupStarted;
 
+	/**
+	 * Set while the body-end cleanup is queued or running. A safe restart waits for it, see {@link #blocksRestart()}:
+	 * {@link GeneralNonBlockingStepExecution#blocksRestart()} only knows of tasks started through {@link #run}.
+	 */
+	private transient volatile boolean bodyEndCleanupPending;
+
 	/** Set when the body-end cleanup has completed the step, after which {@link #stop(Throwable)} has nothing to do. */
 	private transient boolean completed;
 
@@ -278,6 +284,7 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 				}
 				// It had not started: cancelled, it never will, or it returns at its first check. Stop the processes
 				// here, while the step context can still provide what that takes.
+				bodyEndCleanupPending = false;
 			}
 		}
 		try {
@@ -473,11 +480,27 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 	/** Has a worker thread run {@link #finishBody}, as the build's user, like {@link #run}. Called under {@link #flags}. */
 	private void startBodyEndCleanup(BodyOutcome outcome) {
 		Authentication auth = Jenkins.getAuthentication2();
+		bodyEndCleanupPending = true;
 		bodyEndCleanup = bodyEndExecutor().submit(() -> {
 			try (ACLContext ignored = ACL.as2(auth)) {
 				finishBody(outcome);
 			}
 		});
+	}
+
+	/**
+	 * Also true while the processes are being stopped once the body has ended, so that a safe restart waits for that
+	 * rather than cutting it short: {@link #onResume()} could finish it, but without the body's result, which is not
+	 * saved, and without the processes' temporary files, which only the live process objects know of.
+	 */
+	@Override
+	public boolean blocksRestart() {
+		return super.blocksRestart() || bodyEndCleanupPending;
+	}
+
+	@Override
+	public String getStatus() {
+		return bodyEndCleanupPending ? "stopping node_exporter and otel-contrib after the body ended" : super.getStatus();
 	}
 
 	/** The threads the body-end cleanup runs on; tests may delay it. */
@@ -495,6 +518,14 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 	 * no longer provide them once the enclosing {@code node} block has ended.
 	 */
 	private void finishBody(BodyOutcome outcome) {
+		try {
+			stopAndComplete(outcome);
+		} finally {
+			bodyEndCleanupPending = false;
+		}
+	}
+
+	private void stopAndComplete(BodyOutcome outcome) {
 		synchronized (flags) {
 			if (stopping) {
 				// stop() came before this started, and has stopped the processes itself.
