@@ -262,7 +262,7 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 			FilePath tmpDir = null;
 			try {
 				launcher = getLauncher();
-				tmpDir = workspaceTempDir();
+				tmpDir = restartTempDir();
 				cleanUp();
 				initRemoteProcesses();
 			} catch (InterruptedException e) {
@@ -667,6 +667,25 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 	private FilePath workspaceTempDir() throws IOException, InterruptedException {
 		FilePath workspace = getWorkspace();
 		return workspace != null ? WorkspaceList.tempDir(workspace) : null;
+	}
+
+	/**
+	 * The workspace's temporary directory, looked up at the start of a restart for the cleanups that may need it once
+	 * the step context can no longer provide it. {@code null} without processes to restart, and if the lookup fails
+	 * (the workspace lookup throws while the agent is offline, unlike the launcher lookup), in which case a collector
+	 * killed through its cookie keeps its config, as with {@link #deleteConfigByCookie}.
+	 */
+	@CheckForNull
+	private FilePath restartTempDir() throws InterruptedException {
+		if (!launchCollector) {
+			return null;
+		}
+		try {
+			return workspaceTempDir();
+		} catch (IOException e) {
+			LOGGER.log(Level.FINE, "Could not look up the workspace for an onMonit restart", e);
+			return null;
+		}
 	}
 
 	/** Looks up the directory in which the collector's config lies; it may be {@code null}. */

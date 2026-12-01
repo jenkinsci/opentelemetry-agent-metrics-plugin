@@ -106,6 +106,29 @@ class ONMonitoringStepExecutionCleanUpTest {
         assertThat(context.failure).isNull();
     }
 
+    /**
+     * After a controller restart, the agent is offline: the launcher lookup still succeeds, with a launcher that does
+     * nothing, but the workspace lookup throws. A step with {@code launchCollector: false} launched nothing, so its
+     * restart has nothing to report.
+     */
+    @Test
+    void restartWithoutCollectorDoesNotLookUpWorkspace() throws Exception {
+        Stub context = new Stub(recordingLauncher(), () -> {
+            throw new IOException("agent offline");
+        });
+        ONMonitoringStepExecution execution = new ONMonitoringStepExecution(context, 9100, false, false, null, null, null);
+        Field bodyStarted = ONMonitoringStepExecution.class.getDeclaredField("bodyStarted");
+        bodyStarted.setAccessible(true);
+        bodyStarted.setBoolean(execution, true);
+        execution.onResume();
+        Awaitility.await().atMost(Duration.ofSeconds(10)).until(() -> log().contains("Skipping launch")
+                || log().contains(Messages.ONMonitoringStep_CouldNotRestartProcesses()));
+        assertThat(log())
+                .doesNotContain(Messages.ONMonitoringStep_CouldNotRestartProcesses())
+                .doesNotContain("agent offline");
+        assertThat(context.failure).isNull();
+    }
+
     private static ONMonitoringStepExecution execution(StepContext context) {
         return new ONMonitoringStepExecution(context, 9100, false, true, null, null, null);
     }
