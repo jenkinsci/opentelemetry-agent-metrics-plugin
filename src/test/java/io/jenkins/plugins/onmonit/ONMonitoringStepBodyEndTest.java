@@ -81,6 +81,35 @@ class ONMonitoringStepBodyEndTest {
     }
 
     /**
+     * A safe restart waits while the processes are being stopped after the body has ended: if it went ahead, the step
+     * would complete after the restart without the body's result, which is not saved, and without deleting the
+     * processes' temporary files.
+     */
+    @Test
+    void bodyEndCleanupBlocksRestart() throws Throwable {
+        sessions.then(j -> {
+            WorkflowJob job = job(j, "node {\nonMonit { echo 'inside' }\necho 'after-onMonit'\n}");
+            HeldStop.hold();
+            WorkflowRun run = job.scheduleBuild2(0).waitForStart();
+            try {
+                HeldStop.awaitEntered();
+                assertThat(run.getExecution().blocksRestart())
+                        .as("build blocks a safe restart during the body-end cleanup")
+                        .isTrue();
+                assertThat(run.getExecution().getCurrentExecutions(true).get())
+                        .filteredOn(ONMonitoringStepExecution.class::isInstance)
+                        .singleElement()
+                        .extracting(e -> e.getStatus())
+                        .asString()
+                        .contains("stopping");
+            } finally {
+                HeldStop.release();
+            }
+            j.assertBuildStatusSuccess(j.waitForCompletion(run));
+        });
+    }
+
+    /**
      * The controller goes down while the processes are being stopped after the body has ended: once it is back, the
      * cleanup is finished and the step completes, rather than the processes being restarted for a body that has
      * already ended and the step waiting for it forever.
