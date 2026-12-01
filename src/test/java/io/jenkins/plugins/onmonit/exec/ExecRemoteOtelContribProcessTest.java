@@ -21,6 +21,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -142,6 +143,66 @@ class ExecRemoteOtelContribProcessTest {
         } finally {
             oc.stop(listener);
         }
+    }
+
+    @Test
+    void configIsDeletedWhenKillThrowsUnchecked() throws Exception {
+        String cookie = "test-cookie-" + System.nanoTime();
+        ExecRemoteOtelContribProcess oc = process(cookie, "");
+        Path config = tmp.resolve("ws@tmp").resolve(ExecRemoteOtelContribProcess.configFileName(cookie));
+        oc.start(listener, "receivers: {}\n");
+        try {
+            Launcher droppedChannel = new Launcher.DecoratedLauncher(new Launcher.LocalLauncher(listener)) {
+                @Override
+                public void kill(Map<String, String> modelEnvVars) {
+                    throw new IllegalStateException("channel dropped");
+                }
+            };
+            assertThatThrownBy(() -> oc.stop(listener, droppedChannel))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessage("channel dropped");
+            assertThat(config).doesNotExist();
+        } finally {
+            oc.stop(listener);
+        }
+    }
+
+    @Test
+    void executableIsDeletedWhenConfigDeleteFails() throws Exception {
+        String cookie = "test-cookie-" + System.nanoTime();
+        Path wsTmp = Files.createDirectories(tmp.resolve("ws@tmp"));
+        // A non-empty directory in place of the config cannot be deleted.
+        Path config = wsTmp.resolve(ExecRemoteOtelContribProcess.configFileName(cookie));
+        Files.createDirectories(config.resolve("locked"));
+        Path[] executable = new Path[1];
+        ExecRemoteOtelContribProcess oc = new ExecRemoteOtelContribProcess(
+                () -> new Launcher.LocalLauncher(listener),
+                listener,
+                localInfo(),
+                new FilePath(wsTmp.toFile()),
+                cookie,
+                "",
+                false) {
+            @Override
+            protected ArgumentListBuilder getCmd() throws IOException, InterruptedException {
+                FilePath file = createTempExecutableFile();
+                executable[0] = Path.of(file.getRemote());
+                return new ArgumentListBuilder(file.getRemote());
+            }
+        };
+        assertThat(executable[0]).exists();
+        assertThatThrownBy(() -> oc.stop(listener)).isInstanceOf(IOException.class);
+        assertThat(executable[0]).doesNotExist();
+        assertThat(config).exists();
+    }
+
+    @Test
+    void interruptIsThrownInPreference() {
+        IOException io = new IOException("kill failed");
+        InterruptedException interrupted = new InterruptedException("delete interrupted");
+        assertThatThrownBy(() -> ExecRemoteOtelContribProcess.throwFirst(List.of(io, interrupted)))
+                .isSameAs(interrupted)
+                .satisfies(t -> assertThat(t.getSuppressed()).containsExactly(io));
     }
 
     private ExecRemoteOtelContribProcess process(String option) throws Exception {
