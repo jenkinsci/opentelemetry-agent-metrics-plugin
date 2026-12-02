@@ -117,12 +117,13 @@ class ONMonitoringStepExecutionCleanUpTest {
     /**
      * After a controller restart, the agent is offline: the launcher lookup still succeeds, with a launcher that does
      * nothing, but the workspace lookup throws. A step with {@code launchCollector: false} launched nothing, so its
-     * restart has nothing to report.
+     * restart does not look up the workspace at all, and has nothing to report. The lookup here throws an {@link
+     * AssertionError}, which, unlike an {@code IOException}, is not tolerated: it would fail the step.
      */
     @Test
     void restartWithoutCollectorDoesNotLookUpWorkspace() throws Exception {
         Stub context = new Stub(recordingLauncher(), () -> {
-            throw new IOException("agent offline");
+            throw new AssertionError("the workspace must not be looked up");
         });
         ONMonitoringStepExecution execution = new ONMonitoringStepExecution(context, 9100, false, false, null, null, null);
         Field bodyStarted = ONMonitoringStepExecution.class.getDeclaredField("bodyStarted");
@@ -131,9 +132,7 @@ class ONMonitoringStepExecutionCleanUpTest {
         execution.onResume();
         Awaitility.await().atMost(Duration.ofSeconds(10)).until(() -> log().contains("Skipping launch")
                 || log().contains(Messages.ONMonitoringStep_CouldNotRestartProcesses()));
-        assertThat(log())
-                .doesNotContain(Messages.ONMonitoringStep_CouldNotRestartProcesses())
-                .doesNotContain("agent offline");
+        assertThat(log()).doesNotContain(Messages.ONMonitoringStep_CouldNotRestartProcesses());
         assertThat(context.failure).isNull();
     }
 
