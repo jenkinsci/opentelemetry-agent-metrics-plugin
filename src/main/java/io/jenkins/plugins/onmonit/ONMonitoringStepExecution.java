@@ -49,7 +49,9 @@ import java.util.logging.Logger;
  * concurrently with a startup in progress; see {@link #cleanUp()}. For the same reason, stopping the processes once the
  * body has ended runs on a worker thread as well, after which the step completes with the body's outcome (#149); see
  * {@link BodyCallback}. The flags the threads share have a lock of their own, {@link #flags}, which no kill holds, so
- * that the body's end and an abort during the body-end cleanup never wait for a kill on the CPS VM thread.
+ * that the body's end, and an abort during the body-end cleanup once its worker has started, never wait for a kill on
+ * the CPS VM thread. An abort before that, or while the body runs, still stops the processes on it, in {@link
+ * #stop(Throwable)}.
  */
 public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution implements LauncherProvider {
 
