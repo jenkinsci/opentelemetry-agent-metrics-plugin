@@ -529,6 +529,21 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 	}
 
 	private void stopAndComplete(BodyOutcome outcome) {
+		// Looked up once, before the check below, for the cleanup and for its retry if stop() cuts it short: from the
+		// check on, stop() interrupts this thread, and the lookups, which wait on the CPS VM thread, must not be what
+		// it interrupts. An interrupt before it just means that stop() has taken over.
+		Launcher launcher = null;
+		FilePath tmpDir = null;
+		if (launchCollector) {
+			try {
+				launcher = getLauncher();
+				tmpDir = fallbackTempDir();
+			} catch (IOException e) {
+				LOGGER.log(Level.FINE, "Could not look up the launcher for the onMonit body-end cleanup", e);
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+			}
+		}
 		synchronized (flags) {
 			if (stopping) {
 				// stop() came before this started, and has stopped the processes itself.
@@ -536,18 +551,9 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 			}
 			bodyEndCleanupStarted = true;
 		}
-		Launcher launcher = null;
-		FilePath tmpDir = null;
 		Throwable cleanUpFailure = null;
 		try {
-			// Only needed if stop() interrupts the cleanup; cleanUp() looks them up again otherwise.
-			try {
-				launcher = getLauncher();
-				tmpDir = fallbackTempDir();
-			} catch (IOException e) {
-				LOGGER.log(Level.FINE, "Could not look up the launcher for the onMonit body-end cleanup", e);
-			}
-			cleanUp();
+			cleanUp(launcher);
 		} catch (Throwable t) {
 			cleanUpFailure = t;
 		}
@@ -797,12 +803,17 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 	 * and a failing startup may both call it. A process that was launched but not yet assigned to its field (or whose
 	 * field an earlier call already cleared) is killed through its environment cookie.
 	 */
-	private synchronized void cleanUp() throws Exception {
+	private void cleanUp() throws Exception {
+		cleanUp(null);
+	}
+
+	/** Like {@link #cleanUp()}, with {@code launcher} if given, rather than looking one up. */
+	private synchronized void cleanUp(@CheckForNull Launcher launcher) throws Exception {
 		if (!launchCollector) {
 			return;
 		}
 		TaskListener listener = getContext().get(TaskListener.class);
-		stopProcesses(listener, getLauncher(), this::workspaceTempDir);
+		stopProcesses(listener, launcher != null ? launcher : getLauncher(), this::workspaceTempDir);
 		listener.getLogger().println(Messages.ONMonitoringStep_Stopped());
 	}
 
