@@ -42,6 +42,7 @@ import org.awaitility.core.ConditionTimeoutException;
 import org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition;
 import org.jenkinsci.plugins.workflow.job.WorkflowJob;
 import org.jenkinsci.plugins.workflow.job.WorkflowRun;
+import org.jenkinsci.plugins.workflow.test.steps.SemaphoreStep;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -71,6 +72,17 @@ class ONMonitoringStepRestartTest {
     private static final Duration DEAD = Duration.ofSeconds(15);
 
     private static final String AGENT = "remote";
+
+    /**
+     * The body that holds the build across the restarts. {@code semaphore} waits without running anything and resumes
+     * after a restart. {@link HeldBuilds#HOLD} would not do: its {@code waitUntil} polls with {@code fileExists}, and a
+     * poll that straddles the shutdown sometimes ends the build, either because the {@code fileExists} call cannot
+     * resume or because {@code waitUntil} schedules its next poll after Jenkins has stopped.
+     */
+    private static final String HOLD = "echo 'inside'\nsemaphore 'hold'";
+
+    /** The {@code semaphore} step in {@link #HOLD}: each test has its own Jenkins home and runs one build. */
+    private static final String HOLD_ID = "hold/1";
 
     /**
      * A body to abort: {@code sleep} rather than {@link HeldBuilds#HOLD}, whose {@code waitUntil} sometimes loses the
@@ -119,8 +131,8 @@ class ONMonitoringStepRestartTest {
     @Test
     void bodyRunningRestartsProcesses() throws Throwable {
         sessions.then(j -> {
-            WorkflowJob job = job(j, onAgent(options(), HeldBuilds.HOLD));
-            HeldBuilds.hold(j, job);
+            WorkflowJob job = job(j, onAgent(options(), HOLD));
+            hold(j, job);
             beforeRestart = awaitMarkers(2);
             assertAlive(beforeRestart);
             HeldReconnect.hold();
@@ -137,7 +149,7 @@ class ONMonitoringStepRestartTest {
             // still inside the held body
             assertThat(run.isBuilding()).isTrue();
             assertAlive(afterRestart);
-            HeldBuilds.releaseOn(agent(j), run.getParent());
+            releaseHold();
             j.assertBuildStatusSuccess(j.waitForCompletion(run));
             awaitDead(StandIns.markers(markerDir), DEAD);
             // including the one rendered before the restart, which holds the OTLP headers
@@ -186,8 +198,8 @@ class ONMonitoringStepRestartTest {
         Path gate = tmp.resolve("gate");
         sessions.then(j -> {
             Files.writeString(gate, "open");
-            WorkflowJob job = job(j, onAgent(options(gate, null), HeldBuilds.HOLD + "\necho 'after-restarts'"));
-            HeldBuilds.hold(j, job);
+            WorkflowJob job = job(j, onAgent(options(gate, null), HOLD + "\necho 'after-restarts'"));
+            hold(j, job);
             beforeRestart = awaitMarkers(2);
             // the collector restarted after the first restart waits for the gate
             Files.delete(gate);
@@ -215,7 +227,7 @@ class ONMonitoringStepRestartTest {
                     .extracting(Marker::role)
                     .containsExactlyInAnyOrder(StandIn.Role.OTELCOL, StandIns.exporterRole());
             assertThat(run.isBuilding()).isTrue();
-            HeldBuilds.releaseOn(agent(j), run.getParent());
+            releaseHold();
             j.assertBuildStatusSuccess(j.waitForCompletion(run));
             j.assertLogContains("after-restarts", run);
             awaitNothingAlive();
@@ -231,8 +243,8 @@ class ONMonitoringStepRestartTest {
     void failedRestartDoesNotFailBuild() throws Throwable {
         Path fail = tmp.resolve("fail");
         sessions.then(j -> {
-            WorkflowJob job = job(j, onAgent(options(null, fail), HeldBuilds.HOLD + "\necho 'after-restart'"));
-            HeldBuilds.hold(j, job);
+            WorkflowJob job = job(j, onAgent(options(null, fail), HOLD + "\necho 'after-restart'"));
+            hold(j, job);
             beforeRestart = awaitMarkers(2);
             Files.writeString(fail, "otelcol fails from now on");
         });
@@ -242,7 +254,7 @@ class ONMonitoringStepRestartTest {
             List<Marker> afterRestart = awaitNewMarkers(1);
             assertThat(afterRestart).extracting(Marker::role).containsExactly(StandIns.exporterRole());
             awaitDead(StandIns.markers(markerDir), DEAD);
-            HeldBuilds.releaseOn(agent(j), run.getParent());
+            releaseHold();
             j.assertBuildStatusSuccess(j.waitForCompletion(run));
             j.assertLogContains("after-restart", run);
             j.assertLogContains("Failed to start otelcol-contrib", run);
@@ -287,11 +299,11 @@ class ONMonitoringStepRestartTest {
     void bodyEndingBeforeProcessesRestartLeavesNothing() throws Throwable {
         sessions.then(j -> {
             String script = "node('t') {\n"
-                    + "onMonit" + options() + " {\n" + HeldBuilds.HOLD + "\n}\n"
+                    + "onMonit" + options() + " {\n" + HOLD + "\n}\n"
                     + "echo 'after-onMonit'\n"
                     + "waitUntil(initialRecurrencePeriod: 200) { fileExists('release-node') }\n"
                     + "}";
-            HeldBuilds.hold(j, job(j, script));
+            hold(j, job(j, script));
             beforeRestart = awaitMarkers(2);
             HeldReconnect.hold();
         });
@@ -304,7 +316,7 @@ class ONMonitoringStepRestartTest {
             try {
                 HeldReconnect.release();
                 Awaitility.await().atMost(Duration.ofSeconds(60)).until(portLock::hasQueuedThreads);
-                HeldBuilds.releaseOn(agent(j), run.getParent());
+                releaseHold();
                 j.waitForMessage("after-onMonit", run);
             } finally {
                 portLock.release();
@@ -327,11 +339,11 @@ class ONMonitoringStepRestartTest {
         sessions.then(j -> {
             Files.writeString(gate, "open");
             String script = "node('t') {\n"
-                    + "onMonit" + options(gate, null) + " {\n" + HeldBuilds.HOLD + "\n}\n"
+                    + "onMonit" + options(gate, null) + " {\n" + HOLD + "\n}\n"
                     + "echo 'after-onMonit'\n"
                     + "waitUntil(initialRecurrencePeriod: 200) { fileExists('release-node') }\n"
                     + "}";
-            HeldBuilds.hold(j, job(j, script));
+            hold(j, job(j, script));
             beforeRestart = awaitMarkers(2);
             HeldReconnect.hold();
         });
@@ -344,7 +356,7 @@ class ONMonitoringStepRestartTest {
             try {
                 HeldReconnect.release();
                 Awaitility.await().atMost(Duration.ofSeconds(60)).until(portLock::hasQueuedThreads);
-                HeldBuilds.releaseOn(agent(j), run.getParent());
+                releaseHold();
                 j.waitForMessage("after-onMonit", run);
                 // the collector launched after the body ended waits for the gate
                 Files.delete(gate);
@@ -368,18 +380,18 @@ class ONMonitoringStepRestartTest {
         sessions.then(j -> {
             Files.writeString(gate, "open");
             String script = "node('t') {\n"
-                    + "onMonit" + options(gate, null) + " {\n" + HeldBuilds.HOLD + "\n}\n"
+                    + "onMonit" + options(gate, null) + " {\n" + HOLD + "\n}\n"
                     + "echo 'after-onMonit'\n"
                     + "waitUntil(initialRecurrencePeriod: 200) { fileExists('release-node') }\n"
                     + "}";
-            HeldBuilds.hold(j, job(j, script));
+            hold(j, job(j, script));
             beforeRestart = awaitMarkers(2);
             Files.delete(gate);
         });
         sessions.then(j -> {
             WorkflowRun run = build(j);
             awaitNewMarkers(2);
-            HeldBuilds.releaseOn(agent(j), run.getParent());
+            releaseHold();
             j.waitForMessage("after-onMonit", run);
             awaitNothingAlive();
             agent(j).getWorkspaceFor(run.getParent()).child("release-node").write("x", "UTF-8");
@@ -450,6 +462,18 @@ class ONMonitoringStepRestartTest {
         WorkflowRun run = j.jenkins.getItemByFullName("p", WorkflowJob.class).getBuildByNumber(1);
         assertThat(run).isNotNull();
         return run;
+    }
+
+    /** Starts a build of {@code job}, whose body is {@link #HOLD}, and waits until it is held. */
+    private static WorkflowRun hold(JenkinsRule j, WorkflowJob job) throws Exception {
+        WorkflowRun run = HeldBuilds.hold(j, job);
+        SemaphoreStep.waitForStart(HOLD_ID, run);
+        return run;
+    }
+
+    /** Lets the body held in {@link #HOLD} end, in whichever session holds it. */
+    private static void releaseHold() {
+        SemaphoreStep.success(HOLD_ID, null);
     }
 
     private static Node agent(JenkinsRule j) {

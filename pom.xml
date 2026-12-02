@@ -123,6 +123,13 @@
             <scope>test</scope>
         </dependency>
         <dependency>
+            <!-- SemaphoreStep: a step that holds a build across a controller restart -->
+            <groupId>org.jenkins-ci.plugins.workflow</groupId>
+            <artifactId>workflow-support</artifactId>
+            <classifier>tests</classifier>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
             <groupId>org.jenkinsci.plugins</groupId>
             <artifactId>pipeline-model-definition</artifactId>
             <scope>test</scope>
