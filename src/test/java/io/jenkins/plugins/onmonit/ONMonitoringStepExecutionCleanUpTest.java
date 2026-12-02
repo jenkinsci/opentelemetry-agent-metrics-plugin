@@ -27,6 +27,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 import org.awaitility.Awaitility;
@@ -220,6 +221,33 @@ class ONMonitoringStepExecutionCleanUpTest {
         }
     }
 
+    /**
+     * The body-end cleanup looks the launcher up once: with the agent disconnected, each lookup prints an error to the
+     * build log.
+     */
+    @Test
+    void bodyEndCleanupLooksUpLauncherOnce() throws Exception {
+        Path workspace = Files.createDirectories(tmp.resolve("ws"));
+        Stub context = new Stub(recordingLauncher(), () -> new FilePath(workspace.toFile()));
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            ONMonitoringStepExecution execution =
+                    new ONMonitoringStepExecution(context, 9100, false, true, null, null, null) {
+                        @Override
+                        ExecutorService bodyEndExecutor() {
+                            return pool;
+                        }
+                    };
+            endBody(execution);
+            pool.shutdown();
+            assertThat(pool.awaitTermination(10, TimeUnit.SECONDS)).isTrue();
+            assertThat(kills).hasSize(2);
+            assertThat(context.launcherLookups).hasValue(1);
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
     /** Ends the body successfully, as the body callback does, which is private. */
     private static void endBody(ONMonitoringStepExecution execution) throws ReflectiveOperationException {
         Class<?> outcomeType = Class.forName(ONMonitoringStepExecution.class.getName() + "$BodyOutcome");
@@ -284,6 +312,9 @@ class ONMonitoringStepExecutionCleanUpTest {
 
         private volatile Throwable failure;
 
+        /** How often the launcher was looked up. */
+        private final AtomicInteger launcherLookups = new AtomicInteger();
+
         /** Set to make the listener lookup fail, as it does once the enclosing {@code node} block has ended. */
         private volatile boolean listenerGone;
 
@@ -301,6 +332,7 @@ class ONMonitoringStepExecutionCleanUpTest {
                 return key.cast(listener);
             }
             if (key == Launcher.class) {
+                launcherLookups.incrementAndGet();
                 return key.cast(launcher);
             }
             if (key == FilePath.class) {
