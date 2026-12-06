@@ -84,7 +84,8 @@ final class OtlpExporterSettings {
         }
 
         String headersVar = chooseVariable(env, "HEADERS");
-        Map<String, String> headers = OtlpHeaders.parse(headersVar == null ? null : env.get(headersVar));
+        Map<String, String> headers =
+                headersVar == null ? Map.of() : OtlpHeaders.parse(headersVar, env.get(headersVar), warnings);
 
         return new OtlpExporterSettings(
                 protocol, endpoint, endpointVar != null && endpointVar.startsWith(METRICS_PREFIX), insecure,

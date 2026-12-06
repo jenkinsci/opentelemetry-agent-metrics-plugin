@@ -4,9 +4,8 @@ import edu.umd.cs.findbugs.annotations.CheckForNull;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
-import java.util.logging.Level;
-import java.util.logging.Logger;
 
 /**
  * Parses {@code OTEL_EXPORTER_OTLP_HEADERS} as defined by the
@@ -14,20 +13,28 @@ import java.util.logging.Logger;
  * exporter spec</a>: comma-separated {@code key=value} pairs, keys and values trimmed, values percent-decoded.
  *
  * <p>A literal {@code +} is kept as is (only {@code %XX} sequences are decoded), so base64 credentials survive.
- * Malformed members are skipped with a warning. Header values are never logged, since they usually hold credentials.
+ * Malformed members are skipped with a warning for the build log. The warnings never include a header value, since
+ * those usually hold credentials.
  */
 final class OtlpHeaders {
 
-    private static final Logger LOGGER = Logger.getLogger(OtlpHeaders.class.getName());
-
     private static final String INDENT = "      ";
+
+    /** The characters other than ASCII letters and digits that a header name (an RFC 9110 token) may contain. */
+    private static final String HEADER_NAME_SYMBOLS = "!#$%&'*+-.^_`|~";
 
     private static final YamlQuoting YAML = new YamlQuoting();
 
     private OtlpHeaders() {}
 
-    /** Returns the headers in input order; a later duplicate key replaces an earlier one. Never throws. */
-    static Map<String, String> parse(@CheckForNull String raw) {
+    /**
+     * Returns the headers in input order; a later duplicate key replaces an earlier one. Never throws.
+     *
+     * @param variable the variable {@code raw} was read from, named in the warnings
+     * @param warnings receives a message for the build log about each malformed member, naming the member by its
+     *                 position and, if its key is a valid header name, by its key, but never by its value
+     */
+    static Map<String, String> parse(String variable, @CheckForNull String raw, List<String> warnings) {
         Map<String, String> headers = new LinkedHashMap<>();
         if (raw == null || raw.isBlank()) {
             return headers;
@@ -40,15 +47,21 @@ final class OtlpHeaders {
             }
             int eq = member.indexOf('=');
             String key = eq < 0 ? "" : member.substring(0, eq).trim();
+            String name = variable + " member #" + (i + 1) + (isHeaderName(key) ? " (header " + key + ")" : "");
             if (key.isEmpty()) {
-                LOGGER.log(Level.WARNING, "Ignoring OTEL_EXPORTER_OTLP_HEADERS member #{0}: expected key=value", i + 1);
+                warnings.add(name + " has no key (expected key=value); ignoring it. onMonit 2.0.x sent such a value as "
+                        + "the Authorization header; to keep sending it, write it as Authorization=<value>");
                 continue;
             }
-            String value = decode(key, member.substring(eq + 1).trim());
+            String encoded = member.substring(eq + 1).trim();
+            String decoded = decode(encoded);
+            String value = decoded == null ? encoded : decoded;
             if (hasControlCharacter(key) || hasControlCharacter(value)) {
-                LOGGER.log(Level.WARNING, "Ignoring OTEL_EXPORTER_OTLP_HEADERS header {0}: contains control characters",
-                        key);
+                warnings.add(name + " contains control characters; ignoring it");
                 continue;
+            }
+            if (decoded == null) {
+                warnings.add(name + " has an invalid percent-encoding; using its value as is (write a literal % as %25)");
             }
             headers.put(key, value);
         }
@@ -68,14 +81,23 @@ final class OtlpHeaders {
         return sb.toString();
     }
 
-    private static String decode(String key, String value) {
+    /** The percent-decoded {@code value}, or null if its percent-encoding is invalid. */
+    @CheckForNull
+    private static String decode(String value) {
         try {
             return URLDecoder.decode(value.replace("+", "%2B"), StandardCharsets.UTF_8);
         } catch (IllegalArgumentException e) {
-            LOGGER.log(Level.WARNING, "OTEL_EXPORTER_OTLP_HEADERS header {0} has an invalid percent-encoding; "
-                    + "using the value as is", key);
-            return value;
+            return null;
         }
+    }
+
+    /**
+     * Whether {@code key} is a valid header name. Only such a key is named in a warning: anything else may be the start
+     * of a credential written without key and cut at an {@code =} in it (base64 padding), or hold control characters.
+     */
+    private static boolean isHeaderName(String key) {
+        return !key.isEmpty() && key.chars()
+                .allMatch(c -> c < 0x80 && (Character.isLetterOrDigit(c) || HEADER_NAME_SYMBOLS.indexOf(c) >= 0));
     }
 
     private static boolean hasControlCharacter(String s) {
