@@ -6,8 +6,15 @@
     Otel-contrib queries the metrics and forwards them to an <a href="https://opentelemetry.io/" target="_blank">OpenTelemetry agent</a>.
 </p>
 <p>
-    onMonit depends on the <a href="https://plugins.jenkins.io/opentelemetry/">OpenTelemetry plugin</a> being configured and the <code>Export OpenTelemetry configuration as environment variables</code> option being checked.
-    This determines to which OpenTelemetry endpoint the agent metrics are being sent to.
+    The metrics are sent to the OTLP endpoint in the <code>OTEL_EXPORTER_OTLP_ENDPOINT</code> environment variable,
+    with the protocol and headers in the other <code>OTEL_EXPORTER_OTLP_*</code> variables.
+    onMonit reads them from the environment of the step, so they can be set by the
+    <a href="https://plugins.jenkins.io/opentelemetry/">OpenTelemetry plugin</a> with its
+    <code>Export OpenTelemetry configuration as environment variables</code> option checked,
+    as global or agent environment variables, or by an enclosing <code>withEnv</code> or declarative <code>environment</code> block.
+    Without an endpoint, onMonit sends the metrics to <code>http://localhost:4317</code>
+    (<code>http://localhost:4318</code> for the HTTP protocols) and prints a warning in the build log.
+    See the <a href="https://plugins.jenkins.io/opentelemetry-agent-metrics/">plugin documentation</a> for all the variables.
 </p>
 <strong>Fields:</strong>
 <ul>
@@ -16,6 +23,7 @@
         Node exporter will try to listen on this port to expose the host metrics.
         If another process is already listening, then we try port after port incrementally (so first 9100, 9101, 9102, …)
         until binding to a port succeeds.
+    </li>
     <li>
         <code>Log output</code> <i>(optional, default: false)</i>:
         A boolean flag. When true, any process output from node_exporter and otel-contrib is forwarded
