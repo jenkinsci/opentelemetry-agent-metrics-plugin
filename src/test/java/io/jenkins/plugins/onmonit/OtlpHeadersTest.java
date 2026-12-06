@@ -116,18 +116,27 @@ class OtlpHeadersTest {
     }
 
     /**
-     * A key that is not a header name is not named: it may be the start of a credential written without key, cut at an
-     * {@code =} in it, or hold control characters.
+     * A value without key is cut at an {@code =} in it, here base64 padding, into a key that is not a header name. Such a
+     * header cannot be sent, and its name is part of the credential: the member is dropped and named by position only.
      */
     @Test
-    void keyThatIsNotAHeaderNameIsNotNamed() {
-        parse("Basic YWJj=%zz");
-        parse("a\u0001b=c");
+    void keyThatIsNotAHeaderNameDropsMember() {
+        assertThat(parse("Basic dXNlcjpwYXN6Zg==,c=d")).containsExactly(entry("c", "d"));
         assertThat(warnings)
-                .containsExactly(
-                        HEADERS + " member #1 has an invalid percent-encoding; using its value as is (write a literal % "
-                                + "as %25)",
-                        HEADERS + " member #1 contains control characters; ignoring it");
+                .containsExactly(HEADERS + " member #1 has a key that is not a valid header name; ignoring it. If it is "
+                        + "a value without key, write it as Authorization=<value>");
+        assertThat(String.join("\n", warnings)).doesNotContain("dXNlcjpwYXN6Zg");
+    }
+
+    /** A header name is an RFC 9110 token: ASCII letters, digits and {@code !#$%&'*+-.^_`|~}. */
+    @Test
+    void onlyTokensAreHeaderNames() {
+        assertThat(parse("!#$%&'*+-.^_`|~Az09=v")).containsOnlyKeys("!#$%&'*+-.^_`|~Az09");
+        assertThat(warnings).isEmpty();
+        assertThat(parse("X Tenant=t,a\u0001b=c,x:y=z,a/b=c,ключ=v")).isEmpty();
+        assertThat(warnings)
+                .hasSize(5)
+                .allSatisfy(w -> assertThat(w).contains(" has a key that is not a valid header name; ignoring it."));
     }
 
     @Test

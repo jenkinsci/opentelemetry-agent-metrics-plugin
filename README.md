@@ -100,7 +100,8 @@ Optionally, headers such as an authentication header may be passed to onMonit vi
 It follows the [OTLP exporter format](https://opentelemetry.io/docs/specs/otel/protocol/exporter/#specifying-headers-via-environment-variables):
 comma-separated `key=value` pairs whose values may be percent-encoded (`%20` for a space, `%2C` for a comma); a `+` is kept as is.
 For example: `OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20abc,X-Tenant=t1`.
-A malformed member of this list, such as one without `key=`, is ignored with a warning in the build log, which gives the member's position and key but never its value.
+A malformed member of this list, such as one without `key=` or whose key is not a valid header name, is ignored with a warning in the build log.
+The warning gives the member's position, and its key if that is a valid header name, but never its value.
 
 **Upgrading from 2.0.x:** onMonit 2.0.x sent this variable as a single `Authorization` header, whatever its key: the text after the first `=`, or the whole value if it had none.
 A value without key, such as `OTEL_EXPORTER_OTLP_HEADERS=Bearer abc`, is now ignored; write it as `OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer abc` (the space can stay as is).
