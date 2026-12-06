@@ -29,7 +29,7 @@ public class RemoteComputerInfoRetriever {
 
 		@Override
 		public ComputerInfo call() throws Throwable {
-			return new ComputerInfo(getOs(), isAmd64());
+			return new ComputerInfo(getOs(), getArch());
 		}
 	}
 
@@ -51,8 +51,24 @@ public class RemoteComputerInfoRetriever {
 		return os.contains("mac") || os.contains("darwin");
 	}
 
+	/** The architecture of this JVM, e.g. {@code amd64}, {@code aarch64} or {@code ppc64le}. */
+	private static String getArch() {
+		return System.getProperty("os.arch");
+	}
+
 	public static boolean isAmd64() {
-		String arch = System.getProperty("os.arch").toLowerCase(Locale.ENGLISH);
-		return arch.contains("amd64") || arch.contains("x64") || arch.contains("x86-64") || arch.contains("x86_64");
+		return isAmd64(getArch());
+	}
+
+	/** Whether {@code arch}, an {@code os.arch} value, is x86-64. */
+	static boolean isAmd64(String arch) {
+		String lower = arch.toLowerCase(Locale.ENGLISH);
+		return lower.contains("amd64") || lower.contains("x64") || lower.contains("x86-64") || lower.contains("x86_64");
+	}
+
+	/** Whether {@code arch}, an {@code os.arch} value, is 64-bit ARM. */
+	static boolean isArm64(String arch) {
+		String lower = arch.toLowerCase(Locale.ENGLISH);
+		return lower.equals("aarch64") || lower.equals("arm64");
 	}
 }

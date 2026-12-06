@@ -26,8 +26,7 @@ public class ExecUploadedNodeExporterProcessFactory extends RemoteNodeExporterPr
 	 */
 	@Override
 	public boolean isSupported(Launcher launcher, final TaskListener listener, ComputerInfo info) {
-		// TODO: perform better check for actually supported systems
-		return true;
+		return info.hasBinaries(listener, "uploading", "node_exporter");
 	}
 
 	/**

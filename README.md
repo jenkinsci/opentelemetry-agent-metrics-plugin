@@ -136,6 +136,9 @@ These executables can either be:
 
 It's not necessary to have executables for all OSs and architectures, only those required for your CI agents.
 
+Downloading and uploading work for Linux and macOS agents on amd64 and arm64, and for Windows agents, which get the amd64
+executables. On other architectures, such as ppc64le or s390x, put the executables on the agents' PATH.
+
 These executables are available for download on
 * https://github.com/open-telemetry/opentelemetry-collector-releases/releases
 * https://github.com/prometheus/node_exporter/releases
