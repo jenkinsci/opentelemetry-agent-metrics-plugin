@@ -2,3 +2,6 @@
 ---
 _extends: github:jenkinsci/.github:/.github/release-drafter.yml
 tag-template: opentelemetry-agent-metrics-$NEXT_MINOR_VERSION
+# Three-part versions, as maven-release-plugin tags them, instead of the base config's $MAJOR.$MINOR.
+# The base name-template, $NEXT_MINOR_VERSION, gets three parts too.
+version-template: $MAJOR.$MINOR.$PATCH
