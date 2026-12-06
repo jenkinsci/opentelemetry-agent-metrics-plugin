@@ -30,8 +30,7 @@ public class ExecDownloadedNodeExporterProcessFactory extends RemoteNodeExporter
 		if (ONMonitConfig.get().getDownloadBaseUrl().isEmpty()) {
 			return false;
 		}
-		// TODO: perform better check for actually supported systems
-		return true;
+		return info.hasBinaries(listener, "downloading", "node_exporter");
 	}
 
 	/**
