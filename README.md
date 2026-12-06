@@ -31,14 +31,14 @@ Usage
   small Java stand-ins replace `otelcol-contrib`, `node_exporter` and `windows_exporter`.
 * `./mvnw verify -Preal-binaries` runs only the tests tagged `real-binaries`, using the real `otelcol-contrib` and `node_exporter`:
   * The first run downloads the releases from GitHub into `~/.cache/onmonit-test-binaries`.
-    A cached file is trusted if it is not empty; delete the directory to download again.
+    Each release file is checked against the SHA-256 checksum list published with the release, also when it comes from the cache:
+    a cached file that does not match is downloaded again, and a download that does not match fails the run.
+    A cached checksum list is trusted if it is not empty; delete the directory to download everything again.
   * `PrometheusDashboardTest` needs Docker. Without Docker, and on Windows, it is skipped.
     It runs every query of `node-exporter-full-ci.json` against Prometheus for the finished build, as its dashboard link does
     (instant queries at the build's end, range queries over the build), and writes the results to `target/dashboard-coverage.txt`.
     Use `-Donmonit.test.prometheus.image=<image>` to choose the Prometheus image
     and `-Donmonit.test.prometheus.config=<path to prometheus.yml>` to choose its configuration.
-* Tests annotated with `@Disabled` describe the correct behaviour for known plugin bugs.
-  The annotation says what is wrong.
 
 ## Installing the plugin
 
@@ -52,10 +52,10 @@ Usage
 
 1. Log into your Jenkins web UI.
 2. On the left-hand side of the screen, click “Manage Jenkins”.
-3. Click “Manage Plugins”.
-4. Near the top of the screen, click on the “Advanced” tab.
-5. Under the “Upload Plugin”, click “Choose File” and select the Otel monitoring plugin that you previously downloaded.
-6. Click “Upload”.
+3. Click “Plugins”.
+4. On the left-hand side of the screen, click “Advanced settings”.
+5. Under “Deploy Plugin”, click “Choose File” and select the Otel monitoring plugin that you previously downloaded.
+6. Click “Deploy”.
 7. Check the “Restart Jenkins when installation is complete and no jobs are running” checkbox.
 8. Wait for Jenkins to restart.
 
@@ -67,7 +67,7 @@ Follow https://www.jenkins.io/doc/book/installing/offline/ on how to install thi
 
 1. Log into your Jenkins web UI.
 2. On the left-hand side of the screen, click “Manage Jenkins”
-3. Click “Configure System”.
+3. Click “System”.
 4. Scroll down to the “ONMonit” header.
 5. Enter the URL of the Grafana dashboard which will display the agent metrics.
 6. Optionally enter a URL from which the executables can be downloaded to the agents.
@@ -131,7 +131,7 @@ In order for this plugin to work 2 executables are run on the agents.
 These executables can either be:
 * present on the PATH of the agents
 * downloaded from a URL on the agents. For this the global plugin option "**Artifact download base URL**" must be configured.
-* uploaded from the Jenkins master. For this the executables must be manually stored under the JENKINS_HOME directory in the
+* uploaded from the Jenkins controller. For this the executables must be manually stored under the JENKINS_HOME directory in the
   `opentelemetry-agent-metrics` subdirectory.
 
 It's not necessary to have executables for all OSs and architectures, only those required for your CI agents.
@@ -280,5 +280,11 @@ onMonit(
 
 ## Hardware requirements
 
-The monitoring processes usually use 2MB in memory and 200 MB in disk size.
-CPU usage is minimal.
+These figures are approximate: they depend on the platform, the versions of the executables and the agent's CPU count.
+Measured on Linux amd64 with 16 CPUs, with otelcol-contrib 0.135.0 and node_exporter 1.9.1:
+
+* Memory: otelcol-contrib uses about 180 MB of resident memory and node_exporter about 20 MB.
+* Disk: otelcol-contrib takes about 350 MB and node_exporter about 22 MB.
+  Uploaded and downloaded executables are kept in each agent's [binary cache](#binary-cache-on-agents), which is never pruned,
+  so every version used takes about 370 MB on each agent.
+* CPU usage is minimal.
