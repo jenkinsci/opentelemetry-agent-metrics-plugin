@@ -24,7 +24,7 @@ import org.kohsuke.stapler.QueryParameter;
 import org.kohsuke.stapler.verb.POST;
 
 /**
- * Global configuration for the ONMonit plug-in, as shown on the Jenkins Configure System page.
+ * Global configuration for the ONMonit plug-in, as shown on the System page of Manage Jenkins.
  */
 @Extension(dynamicLoadable = YesNoMaybe.YES)
 @Symbol({"onMonitConfig"})
@@ -171,9 +171,9 @@ public final class ONMonitConfig extends GlobalConfiguration {
 	}
 
 	/**
-	 * Get the format for displaying the elapsed time.
+	 * Get the base URL from under which node_exporter and otel-contrib binaries can be downloaded.
 	 *
-	 * @return the elapsed time format
+	 * @return the base URL, or an empty string if downloading is not configured
 	 */
 	public String getDownloadBaseUrl() {
 		return downloadBaseUrl == null ? "" : downloadBaseUrl;
