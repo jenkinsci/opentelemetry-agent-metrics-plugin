@@ -176,7 +176,8 @@ first build on that agent instead of by every build. The build log shows either
   executables on the `PATH`. Only an executable that exits with status 0 and prints the version this plugin requires
   is cached. Anything else, such as an HTML page that a proxy or mirror answered with, is not: the build log says what
   `--version` printed (or why it could not run) and where the file came from (the download URL or the file on the
-  controller), and the plugin tries the next source, as when a download fails.
+  controller), and the plugin tries the next source, as when a download fails. A cached executable is checked the
+  same way before each use, and replaced if it fails, for example after it was damaged.
 * **Concurrency:** a file is written to a temporary directory next to its final place, checked there, and atomically
   moved into place, so concurrent builds on the same agent are safe and a file under its final name is always
   complete.

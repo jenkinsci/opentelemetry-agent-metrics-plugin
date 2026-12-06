@@ -20,6 +20,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.FileTime;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -356,6 +357,34 @@ class BinarySourcingTest {
         assertThat(leftoverTmpFiles(agent)).isEmpty();
         j.assertLogContains(
                 exporterBinary() + " uploaded from " + exporter + " on the controller does not work: ", run);
+    }
+
+    @Test
+    void cachedDownloadThatDoesNotWorkIsReplaced(JenkinsRule j) throws Exception {
+        String ne = "/" + exporterFilename();
+        String oc = "/" + otelFilename();
+        try (DownloadServer server = DownloadServer.start(Map.of(
+                ne, StandIns.bytesFor(StandIns.exporterRole()),
+                oc, StandIns.bytesFor(StandIn.Role.OTELCOL)))) {
+            ONMonitConfig.get().setDownloadBaseUrl(server.baseUrl());
+            DumbSlave agent = TestAgents.agent(j, "t", TestAgents.emptyDir(tmp), markerDir);
+            // Cached by a version that did not check downloads.
+            Path broken = cacheRoot(agent)
+                    .resolve(BinaryCache.sha256Hex(server.baseUrl() + ne))
+                    .resolve(exporterFilename());
+            Files.createDirectories(broken.getParent());
+            Files.write(broken, HTML_PAGE);
+            if (!RemoteComputerInfoRetriever.isWindows()) {
+                Files.setPosixFilePermissions(broken, PosixFilePermissions.fromString("rwxr-xr-x"));
+            }
+
+            WorkflowRun run = j.assertBuildStatus(Result.SUCCESS, job(j).scheduleBuild2(0));
+            j.assertLogContains("[on-monit] Replacing " + broken + ": " + exporterBinary() + " downloaded from "
+                    + server.baseUrl() + ne + " does not work: ", run);
+            j.assertLogContains("[on-monit] Caching " + exporterBinary() + " in " + broken, run);
+            assertThat(broken).hasBinaryContent(StandIns.bytesFor(StandIns.exporterRole()));
+            assertThat(leftoverTmpFiles(agent)).isEmpty();
+        }
     }
 
     @Test

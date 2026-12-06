@@ -33,8 +33,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * A file is cached only once it was completely written and passed a {@link Check} (the plugin runs it with
  * {@code --version}): it is written into a unique temporary directory next to its final place, under its final name,
  * checked there, and then moved into place. So a download that is not a working executable, such as an HTML page that
- * a proxy answered with, is never cached. Cached files are never deleted by the plugin: old keys stay so that a plugin
- * rollback can reuse its version.
+ * a proxy answered with, is never cached. As a file cached by an earlier version was not checked, and a file can be
+ * damaged later, a cached file is checked again before each use, and replaced if it fails. Cached files are never
+ * deleted by the plugin: old keys stay so that a plugin rollback can reuse its version.
  */
 public final class BinaryCache {
 
@@ -94,8 +95,9 @@ public final class BinaryCache {
 	 * @param fallback    creates a per-build temporary file if the cache is disabled or unavailable; the caller
 	 *                    is responsible for deleting that file
 	 * @param writer      writes the executable
-	 * @param check       checks the executable before it is cached, see {@link #populate}; a per-build temporary file
-	 *                    is not checked, so that disabling the cache restores the behaviour from before the cache
+	 * @param check       checks the executable before it is cached, and a cached one before it is used, see
+	 *                    {@link #populate}; a per-build temporary file is not checked, so that disabling the cache
+	 *                    restores the behaviour from before the cache
 	 * @return the executable, marked executable
 	 */
 	public static FilePath obtain(FilePath temp, TaskListener listener, String displayName, String key, String filename,
@@ -146,19 +148,25 @@ public final class BinaryCache {
 	}
 
 	/**
-	 * Returns {@code keyDir/filename}, writing it with {@code writer} first if it does not exist yet: under its final
-	 * name into a new temporary directory in {@code keyDir}, so that it can be run there (Windows runs only
-	 * {@code .exe} files) and then moved into place atomically. It is moved into place only once it passed
-	 * {@code check}; otherwise nothing is cached and the exception of {@code check} is thrown. Safe against concurrent
-	 * populates of the same file, also from different JVMs.
+	 * Returns {@code keyDir/filename} once it passed {@code check}. If it does not exist yet, or fails {@code check},
+	 * it is written with {@code writer} first: under its final name into a new temporary directory in {@code keyDir},
+	 * so that it can be run there (Windows runs only {@code .exe} files) and then moved into place atomically. It is
+	 * moved into place only once it passed {@code check}, replacing a file that failed it; otherwise nothing is cached
+	 * and the exception of {@code check} is thrown. Safe against concurrent populates of the same file, also from
+	 * different JVMs.
 	 *
-	 * @param listener for warnings, such as when the temporary directory cannot be deleted
+	 * @param listener for messages, such as when a cached file fails {@code check} and is replaced
 	 */
 	public static Result populate(FilePath keyDir, String filename, Writer writer, Check check, TaskListener listener)
 			throws IOException, InterruptedException {
 		FilePath target = keyDir.child(filename);
 		if (target.exists()) {
-			return new Result(target, true);
+			try {
+				check.verify(target);
+				return new Result(target, true);
+			} catch (IOException e) {
+				listener.getLogger().println("[on-monit] Replacing " + target.getRemote() + ": " + e.getMessage());
+			}
 		}
 		FilePath tmpDir = keyDir.child(UUID.randomUUID() + ".tmp");
 		Throwable failure = null;
@@ -253,9 +261,9 @@ public final class BinaryCache {
 
 	/**
 	 * Atomically moves a completely written and checked file from its temporary directory to its final name, replacing
-	 * a concurrent populate's file already there. If that fails but the final file exists (Windows refuses to replace a
-	 * running executable), the existing file is used, and the temporary file is left for {@link #populate} to delete
-	 * with its directory.
+	 * a file already there (a concurrent populate's, or one that failed the check). If that fails but the final file
+	 * exists (Windows refuses to replace a running executable), the existing file is used, and the temporary file is
+	 * left for {@link #populate} to delete with its directory.
 	 */
 	private static final class MoveIntoPlace extends MasterToSlaveFileCallable<Void> {
 

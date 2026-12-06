@@ -5,6 +5,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import hudson.FilePath;
 import hudson.model.TaskListener;
+import hudson.util.StreamTaskListener;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
@@ -29,6 +31,14 @@ class BinaryCacheTest {
 
     private static final BinaryCache.Check REJECT_ALL =
             file -> doesNotWork(Files.readString(Path.of(file.getRemote())));
+
+    /** Accepts only files that contain {@code binary}. */
+    private static final BinaryCache.Check ACCEPT_BINARY = file -> {
+        String content = Files.readString(Path.of(file.getRemote()));
+        if (!content.equals("binary")) {
+            doesNotWork(content);
+        }
+    };
 
     @TempDir
     Path tmp;
@@ -86,15 +96,17 @@ class BinaryCacheTest {
         Path tool = Files.writeString(dir.resolve("tool"), "old");
         FileTime mtime = FileTime.from(Instant.parse("2020-01-01T00:00:00Z"));
         Files.setLastModifiedTime(tool, mtime);
+        List<String> checked = new ArrayList<>();
         BinaryCache.Result result = BinaryCache.populate(
                 new FilePath(dir.toFile()),
                 "tool",
                 target -> {
                     throw new AssertionError("must not write on a cache hit");
                 },
-                ACCEPT,
+                file -> checked.add(file.getRemote()),
                 TaskListener.NULL);
         assertThat(result.hit()).isTrue();
+        assertThat(checked).as("the cached file is checked").containsExactly(tool.toString());
         assertThat(tool).hasContent("old");
         assertThat(Files.getLastModifiedTime(tool)).isEqualTo(mtime);
     }
@@ -145,6 +157,40 @@ class BinaryCacheTest {
         assertThat(checked.get(0).getParent().getParent()).as("in a directory in the key directory").isEqualTo(dir);
         assertThat(names(dir)).containsExactly("tool.exe");
         assertThat(dir.resolve("tool.exe")).hasContent("binary");
+    }
+
+    @Test
+    void cachedFileThatFailsTheCheckIsReplaced() throws Exception {
+        Path dir = Files.createDirectories(tmp.resolve("key"));
+        Path tool = Files.writeString(dir.resolve("tool"), "<html>");
+        ByteArrayOutputStream log = new ByteArrayOutputStream();
+        BinaryCache.Result result = BinaryCache.populate(
+                new FilePath(dir.toFile()),
+                "tool",
+                content("binary"),
+                ACCEPT_BINARY,
+                new StreamTaskListener(log, StandardCharsets.UTF_8));
+        assertThat(result.hit()).isFalse();
+        assertThat(tool).hasContent("binary");
+        assertThat(names(dir)).containsExactly("tool");
+        assertThat(log.toString(StandardCharsets.UTF_8))
+                .isEqualTo("[on-monit] Replacing " + tool + ": does not work: <html>" + System.lineSeparator());
+    }
+
+    @Test
+    void cachedFileIsKeptIfItsReplacementFailsTheCheckToo() throws Exception {
+        Path dir = Files.createDirectories(tmp.resolve("key"));
+        Path tool = Files.writeString(dir.resolve("tool"), "<html>");
+        assertThatThrownBy(() -> BinaryCache.populate(
+                        new FilePath(dir.toFile()),
+                        "tool",
+                        content("<html> again"),
+                        ACCEPT_BINARY,
+                        TaskListener.NULL))
+                .isInstanceOf(IOException.class)
+                .hasMessage("does not work: <html> again");
+        assertThat(tool).hasContent("<html>");
+        assertThat(names(dir)).containsExactly("tool");
     }
 
     @Test
