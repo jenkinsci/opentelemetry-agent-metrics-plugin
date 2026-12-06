@@ -43,7 +43,8 @@ public class ExecRemoteOtelContribProcess implements RemoteOtelContribProcess {
 
 	private final ArgumentListBuilder cmd;
 
-	private boolean started;
+	/** Set by {@link #start} on the thread that starts the process, and read by {@link #stop}, which may run on another. */
+	private volatile boolean started;
 
 	/** Set by {@link #stop}: a start in progress whose process then exits was stopped, rather than failing. */
 	private volatile boolean stopped;
