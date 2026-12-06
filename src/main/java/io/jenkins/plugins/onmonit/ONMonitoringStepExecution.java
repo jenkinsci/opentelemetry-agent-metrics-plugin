@@ -194,7 +194,17 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 	 * stopped and the exception is rethrown, so that {@link GeneralNonBlockingStepExecution} fails the step.
 	 */
 	private void doStart() throws Exception {
+		// Kept for the cleanup below, as for a restart: an abort fails the step at once, and the enclosing node block
+		// may then end while the start-up is still under way. The step context can then no longer provide a launcher,
+		// without which whatever the start-up launched meanwhile would be left running, nor the workspace, from whose
+		// temporary directory a collector killed by its cookie has its config deleted.
+		Launcher launcher = null;
+		FilePath tmpDir = null;
 		try {
+			if (launchCollector) {
+				launcher = getLauncher();
+				tmpDir = fallbackTempDir();
+			}
 			initRemoteProcesses();
 			addActionOnce();
 			// Check and start under the lock stop() sets the flag with, so a concurrent stop() either prevents the
@@ -208,13 +218,14 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 			}
 			throw new InterruptedException("onMonit was stopped while starting");
 		} catch (Exception e) {
-			cleanUpAfterFailedStart();
+			cleanUpAfterFailedStart(launcher, tmpDir);
 			throw e;
 		}
 	}
 
-	private void cleanUpAfterFailedStart() {
-		cleanUpQuietly(Messages.ONMonitoringStep_CouldNotStartProcesses(), "Could not clean up after a failed onMonit start");
+	private void cleanUpAfterFailedStart(@CheckForNull Launcher launcher, @CheckForNull FilePath tmpDir) {
+		cleanUpQuietly(Messages.ONMonitoringStep_CouldNotStartProcesses(), "Could not clean up after a failed onMonit start",
+				launcher, tmpDir);
 	}
 
 	/**
@@ -830,8 +841,8 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 	}
 
 	/**
-	 * The workspace's temporary directory, looked up at the start of a restart or of the body-end cleanup for the
-	 * cleanups that may need it once the step context can no longer provide it, see {@link #cleanUpQuietly(String,
+	 * The workspace's temporary directory, looked up as the start-up, a restart or the body-end cleanup begins, for
+	 * the cleanups that may need it once the step context can no longer provide it, see {@link #cleanUpQuietly(String,
 	 * String, Launcher, FilePath)}. {@code null} without processes to stop, and if the lookup fails
 	 * (the workspace lookup throws while the agent is offline, unlike the launcher lookup), in which case a collector
 	 * killed through its cookie keeps its config, as with {@link #deleteConfigByCookie}.
