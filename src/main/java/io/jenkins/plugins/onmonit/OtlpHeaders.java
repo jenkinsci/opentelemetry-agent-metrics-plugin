@@ -13,8 +13,8 @@ import java.util.Map;
  * exporter spec</a>: comma-separated {@code key=value} pairs, keys and values trimmed, values percent-decoded.
  *
  * <p>A literal {@code +} is kept as is (only {@code %XX} sequences are decoded), so base64 credentials survive.
- * Malformed members are skipped with a warning for the build log. The warnings never include a header value, since
- * those usually hold credentials.
+ * Malformed members, including those whose key is not a valid header name, are skipped with a warning for the build
+ * log. The warnings never include a header value, since those usually hold credentials.
  */
 final class OtlpHeaders {
 
@@ -47,16 +47,24 @@ final class OtlpHeaders {
             }
             int eq = member.indexOf('=');
             String key = eq < 0 ? "" : member.substring(0, eq).trim();
-            String name = variable + " member #" + (i + 1) + (isHeaderName(key) ? " (header " + key + ")" : "");
+            String position = variable + " member #" + (i + 1);
             if (key.isEmpty()) {
-                warnings.add(name + " has no key (expected key=value); ignoring it. onMonit 2.0.x sent such a value as "
-                        + "the Authorization header; to keep sending it, write it as Authorization=<value>");
+                warnings.add(position + " has no key (expected key=value); ignoring it. onMonit 2.0.x sent such a value "
+                        + "as the Authorization header; to keep sending it, write it as Authorization=<value>");
                 continue;
             }
+            if (!isHeaderName(key)) {
+                // The collector cannot send such a header, and its error would quote the name, which may be the start of
+                // a value without key cut at an '=' in it (base64 padding): neither keep nor name it.
+                warnings.add(position + " has a key that is not a valid header name; ignoring it. If it is a value "
+                        + "without key, write it as Authorization=<value>");
+                continue;
+            }
+            String name = position + " (header " + key + ")";
             String encoded = member.substring(eq + 1).trim();
             String decoded = decode(encoded);
             String value = decoded == null ? encoded : decoded;
-            if (hasControlCharacter(key) || hasControlCharacter(value)) {
+            if (hasControlCharacter(value)) {
                 warnings.add(name + " contains control characters; ignoring it");
                 continue;
             }
@@ -91,10 +99,7 @@ final class OtlpHeaders {
         }
     }
 
-    /**
-     * Whether {@code key} is a valid header name. Only such a key is named in a warning: anything else may be the start
-     * of a credential written without key and cut at an {@code =} in it (base64 padding), or hold control characters.
-     */
+    /** Whether {@code key} is a valid header name, an RFC 9110 token; control characters, for one, are not allowed. */
     private static boolean isHeaderName(String key) {
         return !key.isEmpty() && key.chars()
                 .allMatch(c -> c < 0x80 && (Character.isLetterOrDigit(c) || HEADER_NAME_SYMBOLS.indexOf(c) >= 0));
