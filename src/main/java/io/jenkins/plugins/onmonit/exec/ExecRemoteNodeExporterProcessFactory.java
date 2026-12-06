@@ -31,11 +31,11 @@ public class ExecRemoteNodeExporterProcessFactory extends RemoteNodeExporterProc
 	 * {@inheritDoc}
 	 */
 	@Override
-	public boolean isSupported(Launcher launcher, final TaskListener listener, ComputerInfo info) {
+	public boolean isSupported(Launcher launcher, final TaskListener listener, ComputerInfo info) throws InterruptedException {
 		try {
 			ByteArrayOutputStream baos = new ByteArrayOutputStream();
 			String cmd = "win".equals(info.getOs()) ? "windows_exporter.exe" : "node_exporter";
-			int status = launcher.launch().cmds(cmd, "--version").quiet(true).stdout(baos).stderr(baos).start().joinWithTimeout(1, TimeUnit.MINUTES, listener);
+			int status = InterruptibleLaunch.start(launcher.launch().cmds(cmd, "--version").quiet(true).stdout(baos).stderr(baos)).joinWithTimeout(1, TimeUnit.MINUTES, listener);
 			String version = baos.toString(StandardCharsets.UTF_8);
 			/*
 			 * `node_exporter --version` should always return 0. For the moment we explicitly require version 1.9.1
@@ -49,10 +49,6 @@ public class ExecRemoteNodeExporterProcessFactory extends RemoteNodeExporterProc
 		} catch (IOException e) {
 			listener.getLogger().println("Could not find node_exporter: IOException: " + e.getMessage());
 			listener.getLogger().println("Check if node_exporter is installed and in PATH");
-			return false;
-		} catch (InterruptedException e) {
-			e.printStackTrace();
-			listener.getLogger().println("Could not find node_exporter: InterruptedException: " + e.getMessage());
 			return false;
 		}
 	}

@@ -649,6 +649,9 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 					ne = factory.create(this, listener, info, tempDir(workspace), neCookie, getEffectiveNeAdditionalOptions(), debug);
 					nodeExporter = ne;
 					break;
+				} catch (InterruptedException e) {
+					// stop() interrupted the search: it is not a provider's failure.
+					throw e;
 				} catch (Throwable t) {
 					faults.put(factory.getDisplayName(), t);
 				}
@@ -662,6 +665,8 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 					oc = factory.create(this, listener, info, tempDir(workspace), ocCookie, getEffectiveOcAdditionalOptions(), debug);
 					otelContrib = oc;
 					break;
+				} catch (InterruptedException e) {
+					throw e;
 				} catch (Throwable t) {
 					faults.put(factory.getDisplayName(), t);
 				}
