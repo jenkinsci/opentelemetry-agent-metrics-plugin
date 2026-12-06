@@ -104,8 +104,9 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 	private transient Object flags = new Object();
 
 	/**
-	 * Set by {@link #stop(Throwable)} before it interrupts a startup in progress. A startup that finishes launching
-	 * after this is set cleans up itself instead of running the body.
+	 * Set by {@link #stop(Throwable)} before it interrupts a startup in progress, which then launches nothing more, see
+	 * {@link #checkNotStopping()}. A startup that finishes launching after this is set cleans up itself instead of
+	 * running the body.
 	 */
 	private transient volatile boolean stopping;
 
@@ -710,6 +711,7 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 			throw new RuntimeException("[on-monit] Could not find a suitable otel-contrib provider.");
 		}
 		int usedPort;
+		checkNotStopping();
 		// Acquire outside the try: an interrupted acquire must not release a permit it never got.
 		portSync.acquire();
 		try {
@@ -731,12 +733,26 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 		if (debug) {
 			listener.getLogger().println("[on-monit] otel-collector config:\n" + config);
 		}
+		checkNotStopping();
 		try {
 			oc.start(listener, config);
 		} finally {
 			register(oc);
 		}
 		listener.getLogger().println(Messages.ONMonitoringStep_Started());
+	}
+
+	/**
+	 * Ends the start-up, or a restart, before it launches another process, once {@link #stop(Throwable)} has been
+	 * called. An abort does not always reach the start-up as an interrupt: a source may report it as a failure of its
+	 * own, with the interrupt flag cleared, after which the next source is tried, or the start-up may miss it
+	 * altogether. It would then launch the processes after stop() has stopped what was launched so far, only for its
+	 * own cleanup to kill them again.
+	 */
+	private void checkNotStopping() throws InterruptedException {
+		if (stopping) {
+			throw new InterruptedException("onMonit was stopped while starting");
+		}
 	}
 
 	/**
