@@ -27,7 +27,8 @@ public class ExecUploadedOtelContribProcess extends ExecRemoteOtelContribProcess
 						try (OutputStream w = target.write()) {
 							ResourceUtil.writeOtelCollector(w, info.getOs(), info.isAmd64());
 						}
-					});
+					}, new VersionCheck(launcherProvider, listener, "otelcol-contrib uploaded from " + source
+							+ " on the controller", ExecRemoteOtelContribProcessFactory.REQUIRED_VERSION));
 			return new ArgumentListBuilder(executableFile.getRemote());
 		} catch (InterruptedException e) {
 			listener.fatalError("InterruptedException while writing otelcol-contrib executable %s", e);

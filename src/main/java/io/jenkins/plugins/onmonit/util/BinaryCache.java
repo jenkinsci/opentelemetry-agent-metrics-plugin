@@ -30,9 +30,11 @@ import java.util.concurrent.ConcurrentHashMap;
  * {@code <agent root>/caches/opentelemetry-agent-metrics/<key>/<filename>}, so that they are transferred only once
  * per agent instead of once per build.
  * <p>
- * A cached file only ever appears under its final name after it was completely written (it is written to a unique
- * temporary name and then renamed), so its existence means it is valid. Cached files are never deleted by the plugin:
- * old keys stay so that a plugin rollback can reuse its version.
+ * A file is cached only once it was completely written and passed a {@link Check} (the plugin runs it with
+ * {@code --version}): it is written into a unique temporary directory next to its final place, under its final name,
+ * checked there, and then moved into place. So a download that is not a working executable, such as an HTML page that
+ * a proxy answered with, is never cached. Cached files are never deleted by the plugin: old keys stay so that a plugin
+ * rollback can reuse its version.
  */
 public final class BinaryCache {
 
@@ -54,6 +56,18 @@ public final class BinaryCache {
 	@FunctionalInterface
 	public interface TempFileFactory {
 		FilePath create() throws IOException, InterruptedException;
+	}
+
+	/** Checks that an executable works, see {@link #populate}. */
+	@FunctionalInterface
+	public interface Check {
+		/**
+		 * Checks {@code file}, for example by running it with {@code --version}. Any process it starts must have
+		 * exited when it returns, as the file may be moved right after.
+		 *
+		 * @throws IOException if {@code file} does not work, with a message saying why
+		 */
+		void verify(FilePath file) throws IOException, InterruptedException;
 	}
 
 	/**
@@ -80,10 +94,12 @@ public final class BinaryCache {
 	 * @param fallback    creates a per-build temporary file if the cache is disabled or unavailable; the caller
 	 *                    is responsible for deleting that file
 	 * @param writer      writes the executable
+	 * @param check       checks the executable before it is cached, see {@link #populate}; a per-build temporary file
+	 *                    is not checked, so that disabling the cache restores the behaviour from before the cache
 	 * @return the executable, marked executable
 	 */
 	public static FilePath obtain(FilePath temp, TaskListener listener, String displayName, String key, String filename,
-			TempFileFactory fallback, Writer writer) throws IOException, InterruptedException {
+			TempFileFactory fallback, Writer writer, Check check) throws IOException, InterruptedException {
 		FilePath root = isEnabled() ? cacheRoot(temp) : null;
 		if (root == null) {
 			FilePath file = fallback.create();
@@ -99,7 +115,7 @@ public final class BinaryCache {
 			}
 			return file;
 		}
-		Result result = populate(root.child(key), filename, writer);
+		Result result = populate(root.child(key), filename, writer, check, listener);
 		if (result.hit()) {
 			listener.getLogger().println("[on-monit] Using cached " + displayName + " from " + result.file().getRemote());
 		} else {
@@ -130,28 +146,55 @@ public final class BinaryCache {
 	}
 
 	/**
-	 * Returns {@code keyDir/filename}, writing it with {@code writer} first if it does not exist yet. Safe against
-	 * concurrent populates of the same file, also from different JVMs.
+	 * Returns {@code keyDir/filename}, writing it with {@code writer} first if it does not exist yet: under its final
+	 * name into a new temporary directory in {@code keyDir}, so that it can be run there (Windows runs only
+	 * {@code .exe} files) and then moved into place atomically. It is moved into place only once it passed
+	 * {@code check}; otherwise nothing is cached and the exception of {@code check} is thrown. Safe against concurrent
+	 * populates of the same file, also from different JVMs.
+	 *
+	 * @param listener for warnings, such as when the temporary directory cannot be deleted
 	 */
-	public static Result populate(FilePath keyDir, String filename, Writer writer) throws IOException, InterruptedException {
+	public static Result populate(FilePath keyDir, String filename, Writer writer, Check check, TaskListener listener)
+			throws IOException, InterruptedException {
 		FilePath target = keyDir.child(filename);
 		if (target.exists()) {
 			return new Result(target, true);
 		}
-		keyDir.mkdirs();
-		FilePath tmp = keyDir.child(filename + "." + UUID.randomUUID() + ".tmp");
-		boolean moved = false;
+		FilePath tmpDir = keyDir.child(UUID.randomUUID() + ".tmp");
+		Throwable failure = null;
 		try {
+			tmpDir.mkdirs();
+			FilePath tmp = tmpDir.child(filename);
 			writer.writeTo(tmp);
 			tmp.chmod(0755);
-			keyDir.act(new MoveIntoPlace(tmp.getName(), filename));
-			moved = true;
+			check.verify(tmp);
+			keyDir.act(new MoveIntoPlace(tmpDir.getName(), filename));
+		} catch (IOException | InterruptedException | RuntimeException | Error e) {
+			failure = e;
+			throw e;
 		} finally {
-			if (!moved) {
-				tmp.delete();
-			}
+			deleteTmpDir(tmpDir, failure, listener);
 		}
 		return new Result(target, false);
+	}
+
+	/**
+	 * Deletes the temporary directory of {@link #populate}. A failure to do so is added to {@code failure}, the
+	 * exception populate is throwing, rather than replacing it. Without one it is only logged: the file is in place.
+	 */
+	private static void deleteTmpDir(FilePath tmpDir, @CheckForNull Throwable failure, TaskListener listener) {
+		try {
+			tmpDir.deleteRecursive();
+		} catch (IOException | InterruptedException | RuntimeException e) {
+			if (e instanceof InterruptedException) {
+				Thread.currentThread().interrupt();
+			}
+			if (failure != null) {
+				failure.addSuppressed(e);
+			} else {
+				listener.getLogger().println("[on-monit] WARNING: Could not delete " + tmpDir.getRemote() + ": " + e);
+			}
+		}
 	}
 
 	/** A {@link Writer} that downloads {@code url} on the agent at the other end of {@code channel}. */
@@ -209,27 +252,28 @@ public final class BinaryCache {
 	}
 
 	/**
-	 * Atomically renames a completely written temporary file to its final name. If that fails but the final file
-	 * exists (a concurrent populate won, or Windows refuses to replace a running executable), the temporary file is
-	 * discarded and the existing file is used.
+	 * Atomically moves a completely written and checked file from its temporary directory to its final name, replacing
+	 * a concurrent populate's file already there. If that fails but the final file exists (Windows refuses to replace a
+	 * running executable), the existing file is used, and the temporary file is left for {@link #populate} to delete
+	 * with its directory.
 	 */
 	private static final class MoveIntoPlace extends MasterToSlaveFileCallable<Void> {
 
 		@Serial
 		private static final long serialVersionUID = 1L;
 
-		private final String tmpName;
+		private final String tmpDirName;
 
 		private final String targetName;
 
-		MoveIntoPlace(String tmpName, String targetName) {
-			this.tmpName = tmpName;
+		MoveIntoPlace(String tmpDirName, String targetName) {
+			this.tmpDirName = tmpDirName;
 			this.targetName = targetName;
 		}
 
 		@Override
 		public Void invoke(File dir, VirtualChannel channel) throws IOException {
-			Path tmp = dir.toPath().resolve(tmpName);
+			Path tmp = dir.toPath().resolve(tmpDirName).resolve(targetName);
 			Path target = dir.toPath().resolve(targetName);
 			try {
 				Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE);
@@ -237,7 +281,6 @@ public final class BinaryCache {
 				if (!Files.exists(target)) {
 					throw e;
 				}
-				Files.deleteIfExists(tmp);
 			}
 			return null;
 		}

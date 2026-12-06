@@ -28,7 +28,9 @@ public class ExecDownloadedOtelContribProcess extends ExecRemoteOtelContribProce
 				throw new RuntimeException("Could not access channel");
 			}
 			FilePath executableFile = BinaryCache.obtain(temp, listener, "otelcol-contrib", BinaryCache.sha256Hex(url),
-					filename, this::createTempExecutableFile, BinaryCache.download(channel, url));
+					filename, this::createTempExecutableFile, BinaryCache.download(channel, url),
+					new VersionCheck(launcherProvider, listener, "otelcol-contrib downloaded from " + url,
+							ExecRemoteOtelContribProcessFactory.REQUIRED_VERSION));
 			return new ArgumentListBuilder(executableFile.getRemote());
 		} catch (InterruptedException e) {
 			listener.fatalError("InterruptedException while writing otelcol-contrib executable %s", e);
