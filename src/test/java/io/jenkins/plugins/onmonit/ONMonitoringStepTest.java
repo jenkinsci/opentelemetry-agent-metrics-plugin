@@ -509,7 +509,8 @@ class ONMonitoringStepTest {
         }
 
         @Override
-        public boolean isSupported(Launcher launcher, TaskListener listener, ComputerInfo info) {
+        public boolean isSupported(Launcher launcher, TaskListener listener, ComputerInfo info)
+                throws InterruptedException {
             return delegate.isSupported(launcher, listener, info);
         }
 

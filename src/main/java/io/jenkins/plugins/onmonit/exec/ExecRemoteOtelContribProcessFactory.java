@@ -30,11 +30,11 @@ public class ExecRemoteOtelContribProcessFactory extends RemoteOtelContribProces
 	 * {@inheritDoc}
 	 */
 	@Override
-	public boolean isSupported(Launcher launcher, final TaskListener listener, ComputerInfo info) {
+	public boolean isSupported(Launcher launcher, final TaskListener listener, ComputerInfo info) throws InterruptedException {
 		ByteArrayOutputStream baos = new ByteArrayOutputStream();
 		try {
 			String cmd = "win".equals(info.getOs()) ? "otelcol-contrib.exe" : "otelcol-contrib";
-			int status = launcher.launch().cmds(cmd, "--version").quiet(true).stdout(baos).stderr(baos).start().joinWithTimeout(1, TimeUnit.MINUTES, listener);
+			int status = InterruptibleLaunch.start(launcher.launch().cmds(cmd, "--version").quiet(true).stdout(baos).stderr(baos)).joinWithTimeout(1, TimeUnit.MINUTES, listener);
 			String version = baos.toString(StandardCharsets.UTF_8);
 			/*
 			 * `otelcol-contrib --version` should always return 0. For the moment we explicitly require version 0.135.0
@@ -47,10 +47,6 @@ public class ExecRemoteOtelContribProcessFactory extends RemoteOtelContribProces
 		} catch (IOException e) {
 			listener.getLogger().println("Could not find otelcol-contrib: IOException: " + e.getMessage());
 			listener.getLogger().println("Check if otelcol-contrib is installed and in PATH");
-			return false;
-		} catch (InterruptedException e) {
-			e.printStackTrace();
-			listener.getLogger().println("Could not find otelcol-contrib: InterruptedException: " + e.getMessage());
 			return false;
 		}
 	}

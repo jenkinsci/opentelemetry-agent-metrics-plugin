@@ -63,7 +63,17 @@ public class DelegatedNodeExporterProcessFactory extends RemoteNodeExporterProce
 				try {
 					listener.getLogger().println("[on-monit]   " + factory.getDisplayName());
 					return factory.create(launcherProvider, listener, info, temp, envCookie, additionalOptions, debug);
+				} catch (InterruptedException e) {
+					// Aborted rather than failed: no other source is to be tried.
+					throw e;
 				} catch (Throwable t) {
+					if (Thread.interrupted()) {
+						// Aborted as well, but reported as a failure, with the interrupt restored (as the download
+						// and the upload do).
+						InterruptedException e = new InterruptedException("Interrupted while starting node_exporter");
+						e.addSuppressed(t);
+						throw e;
+					}
 					faults.put(factory.getDisplayName(), t);
 				}
 			}

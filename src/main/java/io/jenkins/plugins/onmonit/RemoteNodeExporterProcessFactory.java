@@ -25,8 +25,11 @@ public abstract class RemoteNodeExporterProcessFactory implements ExtensionPoint
 	 * @param listener a listener in case any user diagnostics are to be printed.
 	 * @param info information about the target environment (OS, arch)
 	 * @return {@code false} if the factory does not want to try and start a node-exporter on the launcher.
+	 * @throws InterruptedException if interrupted while checking, as when the build is aborted. The caller then stops
+	 *     looking for a provider rather than trying the next one.
 	 */
-	public abstract boolean isSupported(Launcher launcher, TaskListener listener, ComputerInfo info);
+	public abstract boolean isSupported(Launcher launcher, TaskListener listener, ComputerInfo info)
+			throws InterruptedException;
 
 	/**
 	 * Create a node-exporter process on the specified launcher. This does not yet start it.
