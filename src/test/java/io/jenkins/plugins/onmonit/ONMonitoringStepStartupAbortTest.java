@@ -199,7 +199,7 @@ class ONMonitoringStepStartupAbortTest {
     @Test
     void startupEndingAfterNodeBlockStopsWhatItLaunched(JenkinsRule j) throws Exception {
         globalEnv(j, "OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4317");
-        HeldCollectorStart factory = onlyCollectorFactory(new HeldCollectorStart());
+        HeldCollector factory = onlyCollectorFactory(new HeldCollector(Hold.START));
         DumbSlave agent = TestAgents.agent(j, "t", StandIns.create(tmp.resolve("bin")), markerDir);
         Path gate = tmp.resolve("gate");
         WorkflowRun run = job(j, "onMonit" + gated(gate) + " { echo 'inside' }")
@@ -208,9 +208,7 @@ class ONMonitoringStepStartupAbortTest {
         Marker collector;
         try {
             try {
-                assertThat(factory.entered.await(2, TimeUnit.MINUTES))
-                        .as("collector start entered")
-                        .isTrue();
+                factory.awaitEntered();
                 run.doStop();
                 // onMonit has failed, and stop() has stopped the processes, before the collector is launched.
                 SemaphoreStep.waitForStart(HOLD_ID, run);
@@ -233,6 +231,37 @@ class ONMonitoringStepStartupAbortTest {
                 .untilAsserted(() -> assertThat(collectorConfigs(wsTmp))
                         .as("collector config left in " + wsTmp)
                         .isEmpty());
+    }
+
+    /**
+     * A start-up that misses the abort's interrupt, as when something on the way drops it, launches nothing once the
+     * step has been stopped.
+     */
+    @Test
+    void startupMissingTheAbortLaunchesNothing(JenkinsRule j) throws Exception {
+        globalEnv(j, "OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4317");
+        HeldCollector factory = onlyCollectorFactory(new HeldCollector(Hold.CREATE));
+        TestAgents.agent(j, "t", StandIns.create(tmp.resolve("bin")), markerDir);
+        WorkflowRun run = job(j, "onMonit { echo 'inside' }").scheduleBuild2(0).waitForStart();
+        try {
+            ONMonitoringStepExecution execution;
+            try {
+                factory.awaitEntered();
+                execution = execution(run);
+                run.doStop();
+                SemaphoreStep.waitForStart(HOLD_ID, run);
+            } finally {
+                factory.release.countDown();
+            }
+            await(run, "the start-up to end", () -> !execution.blocksRestart());
+            assertThat(StandIns.markers(markerDir))
+                    .as("stand-ins launched after the abort; build log:\n%s", JenkinsRule.getLog(run))
+                    .isEmpty();
+        } finally {
+            SemaphoreStep.success(HOLD_ID, null);
+        }
+        j.assertBuildStatus(Result.ABORTED, j.waitForCompletion(run));
+        j.assertLogNotContains("inside", run);
     }
 
     /** A job whose {@code node} block runs {@code onMonit}, then {@link #HOLD_AFTER_ONMONIT}, however it ended. */
@@ -297,21 +326,41 @@ class ONMonitoringStepStartupAbortTest {
         }
     }
 
+    /** Where {@link HeldCollector} holds the start-up. */
+    private enum Hold {
+        /** Where the collector is created, before either process is launched. */
+        CREATE,
+        /** In the collector's start, before it is launched. */
+        START
+    }
+
     /**
-     * Starts the collector like the PATH factory, but first waits until the test releases it, missing an interrupt
-     * meanwhile, as a start that does not see the abort would: the collector is then launched after the abort.
+     * Provides the collector like the PATH factory, but holds the start-up until the test releases it, missing an
+     * interrupt meanwhile, as a start-up that does not see the abort would.
      */
-    private static final class HeldCollectorStart extends RemoteOtelContribProcessFactory {
+    private static final class HeldCollector extends RemoteOtelContribProcessFactory {
 
         private final ExecRemoteOtelContribProcessFactory delegate = new ExecRemoteOtelContribProcessFactory();
 
-        final CountDownLatch entered = new CountDownLatch(1);
+        private final Hold hold;
+
+        private final CountDownLatch entered = new CountDownLatch(1);
 
         final CountDownLatch release = new CountDownLatch(1);
 
+        HeldCollector(Hold hold) {
+            this.hold = hold;
+        }
+
+        void awaitEntered() throws InterruptedException {
+            assertThat(entered.await(2, TimeUnit.MINUTES))
+                    .as("start-up held at " + hold)
+                    .isTrue();
+        }
+
         @Override
         public String getDisplayName() {
-            return "Exec otelcol-contrib, start held";
+            return "Exec otelcol-contrib, held";
         }
 
         @Override
@@ -329,13 +378,17 @@ class ONMonitoringStepStartupAbortTest {
                 String additionalOptions,
                 boolean debug)
                 throws Throwable {
+            if (hold == Hold.CREATE) {
+                pass();
+            }
             RemoteOtelContribProcess process =
                     delegate.create(launcherProvider, listener, info, temp, envCookie, additionalOptions, debug);
             return new RemoteOtelContribProcess() {
                 @Override
                 public void start(TaskListener listener, String config) throws IOException, InterruptedException {
-                    entered.countDown();
-                    awaitIgnoringInterrupts(release);
+                    if (hold == Hold.START) {
+                        pass();
+                    }
                     process.start(listener, config);
                 }
 
@@ -351,19 +404,20 @@ class ONMonitoringStepStartupAbortTest {
             };
         }
 
-        /** Waits up to two minutes for {@code latch}; an interrupt meanwhile is lost. */
-        private static void awaitIgnoringInterrupts(CountDownLatch latch) {
+        /** Waits up to two minutes until released; an interrupt meanwhile is lost. */
+        private void pass() {
+            entered.countDown();
             Instant deadline = Instant.now().plus(Duration.ofMinutes(2));
             while (Instant.now().isBefore(deadline)) {
                 try {
-                    if (latch.await(100, TimeUnit.MILLISECONDS)) {
+                    if (release.await(100, TimeUnit.MILLISECONDS)) {
                         return;
                     }
                 } catch (InterruptedException e) {
                     // lost on purpose
                 }
             }
-            throw new AssertionError("collector start not released");
+            throw new AssertionError("start-up held at " + hold + " not released");
         }
     }
 }
