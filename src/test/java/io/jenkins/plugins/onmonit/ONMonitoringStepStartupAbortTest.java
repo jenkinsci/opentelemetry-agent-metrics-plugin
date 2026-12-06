@@ -1,15 +1,26 @@
 package io.jenkins.plugins.onmonit;
 
 import static io.jenkins.plugins.onmonit.testing.JenkinsFixtures.globalEnv;
+import static io.jenkins.plugins.onmonit.testing.Lifecycle.awaitDead;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import com.sun.net.httpserver.HttpServer;
+import hudson.ExtensionList;
+import hudson.FilePath;
+import hudson.Launcher;
 import hudson.model.Result;
+import hudson.model.TaskListener;
+import hudson.slaves.DumbSlave;
+import io.jenkins.plugins.onmonit.exec.DelegatedOtelContribProcessFactory;
+import io.jenkins.plugins.onmonit.exec.ExecRemoteOtelContribProcessFactory;
 import io.jenkins.plugins.onmonit.testing.DefaultPortLock;
 import io.jenkins.plugins.onmonit.testing.Loopback;
+import io.jenkins.plugins.onmonit.testing.Marker;
+import io.jenkins.plugins.onmonit.testing.StandIn;
 import io.jenkins.plugins.onmonit.testing.StandIns;
 import io.jenkins.plugins.onmonit.testing.TestAgents;
+import io.jenkins.plugins.onmonit.util.ComputerInfo;
 import io.jenkins.plugins.onmonit.util.RemoteComputerInfoRetriever;
 import java.io.IOException;
 import java.net.InetAddress;
@@ -18,9 +29,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 import org.awaitility.Awaitility;
 import org.awaitility.core.ConditionTimeoutException;
 import org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition;
@@ -38,7 +53,9 @@ import org.jvnet.hudson.test.junit.jupiter.WithJenkins;
 
 /**
  * Aborting a build while {@code onMonit} is still starting its processes. The start-up runs on a worker thread, which
- * {@code stop()} interrupts once it has stopped what was launched so far: the start-up has to end there.
+ * {@code stop()} interrupts once it has stopped what was launched so far: the start-up has to end there, and whatever
+ * it launches regardless has to be stopped by the start-up itself, even once the enclosing {@code node} block has
+ * ended, as nothing else would.
  *
  * <p>The start-up's own messages cannot tell when it has ended: once the step has failed, its log is closed, and what
  * the start-up prints after that is lost. The tests wait for its worker thread instead, which keeps the step's {@link
@@ -172,6 +189,52 @@ class ONMonitoringStepStartupAbortTest {
         }
     }
 
+    /**
+     * The start-up launches the collector only after the abort has stopped the processes, and ends only after the
+     * enclosing {@code node} block has: it still stops the collector and deletes its config, which holds the OTLP
+     * headers, although the step context can no longer provide a launcher or the workspace by then. A collector start
+     * that misses the abort's interrupt stands in for anything that lets the start-up carry on past the abort, such as
+     * a launch that was already under way.
+     */
+    @Test
+    void startupEndingAfterNodeBlockStopsWhatItLaunched(JenkinsRule j) throws Exception {
+        globalEnv(j, "OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4317");
+        HeldCollectorStart factory = onlyCollectorFactory(new HeldCollectorStart());
+        DumbSlave agent = TestAgents.agent(j, "t", StandIns.create(tmp.resolve("bin")), markerDir);
+        Path gate = tmp.resolve("gate");
+        WorkflowRun run = job(j, "onMonit" + gated(gate) + " { echo 'inside' }")
+                .scheduleBuild2(0)
+                .waitForStart();
+        Marker collector;
+        try {
+            try {
+                assertThat(factory.entered.await(2, TimeUnit.MINUTES))
+                        .as("collector start entered")
+                        .isTrue();
+                run.doStop();
+                // onMonit has failed, and stop() has stopped the processes, before the collector is launched.
+                SemaphoreStep.waitForStart(HOLD_ID, run);
+            } finally {
+                factory.release.countDown();
+            }
+            await(run, "the collector to be launched", () -> collectorMarker().isPresent());
+            collector = collectorMarker().orElseThrow();
+        } finally {
+            SemaphoreStep.success(HOLD_ID, null);
+        }
+        j.assertBuildStatus(Result.ABORTED, j.waitForCompletion(run));
+        j.assertLogNotContains("inside", run);
+        // The collector becomes ready, so its start returns, and the start-up fails at its next step context lookup.
+        Files.writeString(gate, "open");
+        awaitDead(List.of(collector), Duration.ofSeconds(30));
+        Path wsTmp = Path.of(agent.getRemoteFS(), "workspace", "p@tmp");
+        Awaitility.await()
+                .atMost(Duration.ofSeconds(10))
+                .untilAsserted(() -> assertThat(collectorConfigs(wsTmp))
+                        .as("collector config left in " + wsTmp)
+                        .isEmpty());
+    }
+
     /** A job whose {@code node} block runs {@code onMonit}, then {@link #HOLD_AFTER_ONMONIT}, however it ended. */
     private static WorkflowJob job(JenkinsRule j, String onMonit) throws Exception {
         WorkflowJob job = j.createProject(WorkflowJob.class, "p");
@@ -179,6 +242,12 @@ class ONMonitoringStepStartupAbortTest {
                 "node('t') {\n  try {\n    " + onMonit + "\n  } finally {\n    " + HOLD_AFTER_ONMONIT + "\n  }\n}",
                 true));
         return job;
+    }
+
+    /** Step arguments that make the otelcol stand-in of this {@code onMonit} wait for {@code gate} before it is ready. */
+    private static String gated(Path gate) {
+        String arg = StandIn.GATE_FILE_ARG + gate.toAbsolutePath().toString().replace('\\', '/');
+        return "(ocAdditionalOptions: '\"" + arg + "\"')";
     }
 
     /** The running {@code onMonit} step of {@code run}. */
@@ -192,12 +261,109 @@ class ONMonitoringStepStartupAbortTest {
                 .orElseThrow();
     }
 
+    /** Makes {@code factory} the only collector factory. */
+    private static <F extends RemoteOtelContribProcessFactory> F onlyCollectorFactory(F factory) {
+        // ExtensionList.add(int, T) ignores the index, so remove the real factory instead of relying on the order.
+        ExtensionList<RemoteOtelContribProcessFactory> factories =
+                ExtensionList.lookup(RemoteOtelContribProcessFactory.class);
+        factories.remove(factories.get(DelegatedOtelContribProcessFactory.class));
+        factories.add(factory);
+        return factory;
+    }
+
+    private Optional<Marker> collectorMarker() {
+        return StandIns.markers(markerDir).stream()
+                .filter(m -> m.role() == StandIn.Role.OTELCOL)
+                .findFirst();
+    }
+
+    /** The collector configs, {@code otel-<cookie>.yaml}, in the workspace's temporary directory {@code wsTmp}. */
+    private static List<Path> collectorConfigs(Path wsTmp) throws IOException {
+        if (!Files.isDirectory(wsTmp)) {
+            return List.of();
+        }
+        try (Stream<Path> files = Files.list(wsTmp)) {
+            return files.filter(f -> f.getFileName().toString().matches("otel-.*\\.yaml"))
+                    .toList();
+        }
+    }
+
     /** Waits up to a minute for {@code condition}, failing with the build log. */
     private static void await(WorkflowRun run, String what, Callable<Boolean> condition) throws IOException {
         try {
             Awaitility.await().atMost(Duration.ofMinutes(1)).until(condition);
         } catch (ConditionTimeoutException e) {
             throw new AssertionError("Timed out waiting for " + what + "; build log:\n" + JenkinsRule.getLog(run), e);
+        }
+    }
+
+    /**
+     * Starts the collector like the PATH factory, but first waits until the test releases it, missing an interrupt
+     * meanwhile, as a start that does not see the abort would: the collector is then launched after the abort.
+     */
+    private static final class HeldCollectorStart extends RemoteOtelContribProcessFactory {
+
+        private final ExecRemoteOtelContribProcessFactory delegate = new ExecRemoteOtelContribProcessFactory();
+
+        final CountDownLatch entered = new CountDownLatch(1);
+
+        final CountDownLatch release = new CountDownLatch(1);
+
+        @Override
+        public String getDisplayName() {
+            return "Exec otelcol-contrib, start held";
+        }
+
+        @Override
+        public boolean isSupported(Launcher launcher, TaskListener listener, ComputerInfo info) {
+            return true;
+        }
+
+        @Override
+        public RemoteOtelContribProcess create(
+                LauncherProvider launcherProvider,
+                TaskListener listener,
+                ComputerInfo info,
+                FilePath temp,
+                String envCookie,
+                String additionalOptions,
+                boolean debug)
+                throws Throwable {
+            RemoteOtelContribProcess process =
+                    delegate.create(launcherProvider, listener, info, temp, envCookie, additionalOptions, debug);
+            return new RemoteOtelContribProcess() {
+                @Override
+                public void start(TaskListener listener, String config) throws IOException, InterruptedException {
+                    entered.countDown();
+                    awaitIgnoringInterrupts(release);
+                    process.start(listener, config);
+                }
+
+                @Override
+                public void stop(TaskListener listener) throws IOException, InterruptedException {
+                    process.stop(listener);
+                }
+
+                @Override
+                public void stop(TaskListener listener, Launcher launcher) throws IOException, InterruptedException {
+                    process.stop(listener, launcher);
+                }
+            };
+        }
+
+        /** Waits up to two minutes for {@code latch}; an interrupt meanwhile is lost. */
+        private static void awaitIgnoringInterrupts(CountDownLatch latch) {
+            Instant deadline = Instant.now().plus(Duration.ofMinutes(2));
+            while (Instant.now().isBefore(deadline)) {
+                try {
+                    if (latch.await(100, TimeUnit.MILLISECONDS)) {
+                        return;
+                    }
+                } catch (InterruptedException e) {
+                    // lost on purpose
+                }
+            }
+            throw new AssertionError("collector start not released");
         }
     }
 }
