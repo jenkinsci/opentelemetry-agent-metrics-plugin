@@ -18,6 +18,9 @@ import java.util.concurrent.TimeUnit;
  */
 public class ExecRemoteOtelContribProcessFactory extends RemoteOtelContribProcessFactory {
 
+	/** What {@code otelcol-contrib --version} prints for the version this plugin requires. */
+	static final String REQUIRED_VERSION = "version 0.135.0";
+
 	/**
 	 * {@inheritDoc}
 	 */
@@ -39,10 +42,10 @@ public class ExecRemoteOtelContribProcessFactory extends RemoteOtelContribProces
 			/*
 			 * `otelcol-contrib --version` should always return 0. For the moment we explicitly require version 0.135.0
 			 */
-			if (status == 0 && version.contains("version 0.135.0")) {
+			if (status == 0 && version.contains(REQUIRED_VERSION)) {
 				return true;
 			}
-			listener.getLogger().println("Unsupported, requiring version 0.135.0: `otelcol-contrib --version` returned " + status + " printed " + version);
+			listener.getLogger().println("Unsupported, requiring " + REQUIRED_VERSION + ": `otelcol-contrib --version` returned " + status + " printed " + version);
 			return false;
 		} catch (IOException e) {
 			listener.getLogger().println("Could not find otelcol-contrib: IOException: " + e.getMessage());

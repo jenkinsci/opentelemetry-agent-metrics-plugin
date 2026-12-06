@@ -23,6 +23,7 @@ import java.nio.file.attribute.FileTime;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Stream;
 import org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition;
 import org.jenkinsci.plugins.workflow.job.WorkflowJob;
@@ -278,6 +279,83 @@ class BinarySourcingTest {
                     .as("only the uploaded copy")
                     .hasSize(1);
         }
+    }
+
+    /** What a proxy or mirror may answer with status 200 in place of an executable, such as a sign-in page. */
+    private static final byte[] HTML_PAGE = ("<!DOCTYPE html>\n<html><head><title>Sign in</title></head>\n"
+                    + "<body><p>Sign in to download this file.</p></body></html>\n")
+            .getBytes(StandardCharsets.UTF_8);
+
+    @Test
+    void downloadThatDoesNotWorkIsNotCached(JenkinsRule j) throws Exception {
+        String ne = "/" + exporterFilename();
+        String oc = "/" + otelFilename();
+        Map<String, byte[]> served = new ConcurrentHashMap<>(Map.of(ne, HTML_PAGE, oc, HTML_PAGE));
+        try (DownloadServer server = DownloadServer.start(served)) {
+            ONMonitConfig.get().setDownloadBaseUrl(server.baseUrl());
+            DumbSlave agent = TestAgents.agent(j, "t", TestAgents.emptyDir(tmp), markerDir);
+            WorkflowJob job = job(j);
+
+            WorkflowRun first = j.assertBuildStatus(Result.FAILURE, job.scheduleBuild2(0));
+            assertThat(cached(agent, exporterFilename())).as("cached exporter").isEmpty();
+            assertThat(cached(agent, otelFilename())).as("cached otelcol-contrib").isEmpty();
+            assertThat(leftoverTmpFiles(agent)).isEmpty();
+            j.assertLogContains(
+                    exporterBinary() + " downloaded from " + server.baseUrl() + ne + " does not work: ", first);
+            j.assertLogContains("otelcol-contrib downloaded from " + server.baseUrl() + oc + " does not work: ", first);
+            if (!RemoteComputerInfoRetriever.isWindows()) {
+                // Run as a shell script, which fails; Windows refuses to start it at all.
+                j.assertLogContains("`--version` exited with status ", first);
+            }
+            j.assertLogNotContains("[on-monit] Caching ", first);
+
+            // Once the mirror serves the executables, the next build downloads them again, as nothing was cached.
+            served.put(ne, StandIns.bytesFor(StandIns.exporterRole()));
+            served.put(oc, StandIns.bytesFor(StandIn.Role.OTELCOL));
+            WorkflowRun second = j.assertBuildStatus(Result.SUCCESS, job.scheduleBuild2(0));
+            j.assertLogContains("[on-monit] Caching " + exporterBinary() + " in ", second);
+            j.assertLogContains("[on-monit] Caching otelcol-contrib in ", second);
+            assertThat(cached(agent, exporterFilename())).hasSize(1);
+            assertThat(leftoverTmpFiles(agent)).isEmpty();
+        }
+    }
+
+    @Test
+    void fallsBackToUploadWhenDownloadDoesNotWork(JenkinsRule j) throws Exception {
+        StandIns.writeResourceRoot(TestAgents.jenkinsHomeEnv());
+        String ne = "/" + exporterFilename();
+        String oc = "/" + otelFilename();
+        try (DownloadServer server = DownloadServer.start(Map.of(ne, HTML_PAGE, oc, HTML_PAGE))) {
+            ONMonitConfig.get().setDownloadBaseUrl(server.baseUrl());
+            DumbSlave agent = TestAgents.agent(j, "t", TestAgents.emptyDir(tmp), markerDir);
+            WorkflowRun run = j.assertBuildStatus(Result.SUCCESS, job(j).scheduleBuild2(0));
+            j.assertLogContains("otelcol-contrib downloaded from " + server.baseUrl() + oc + " does not work: ", run);
+            j.assertLogContains("(uploaded otelcol-contrib from master to remote machine)", run);
+            assertThat(cached(agent, otelFilename()))
+                    .as("only the uploaded copy")
+                    .singleElement()
+                    .satisfies(p -> assertThat(p).hasBinaryContent(StandIns.bytesFor(StandIn.Role.OTELCOL)));
+            assertThat(cached(agent, exporterFilename()))
+                    .as("only the uploaded copy")
+                    .singleElement()
+                    .satisfies(p -> assertThat(p).hasBinaryContent(StandIns.bytesFor(StandIns.exporterRole())));
+        }
+    }
+
+    @Test
+    void uploadThatDoesNotWorkIsNotCached(JenkinsRule j) throws Exception {
+        Path resources = Files.createDirectories(
+                TestAgents.jenkinsHomeEnv().resolve("opentelemetry-agent-metrics"));
+        Path exporter = Files.write(resources.resolve(exporterFilename()), HTML_PAGE);
+        Files.write(resources.resolve(otelFilename()), HTML_PAGE);
+        DumbSlave agent = TestAgents.agent(j, "t", TestAgents.emptyDir(tmp), markerDir);
+
+        WorkflowRun run = j.assertBuildStatus(Result.FAILURE, job(j).scheduleBuild2(0));
+        assertThat(cached(agent, exporterFilename())).as("cached exporter").isEmpty();
+        assertThat(cached(agent, otelFilename())).as("cached otelcol-contrib").isEmpty();
+        assertThat(leftoverTmpFiles(agent)).isEmpty();
+        j.assertLogContains(
+                exporterBinary() + " uploaded from " + exporter + " on the controller does not work: ", run);
     }
 
     @Test

@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import hudson.FilePath;
+import hudson.model.TaskListener;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
@@ -11,6 +12,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
@@ -23,8 +25,21 @@ import org.junit.jupiter.api.io.TempDir;
 
 class BinaryCacheTest {
 
+    private static final BinaryCache.Check ACCEPT = file -> {};
+
+    private static final BinaryCache.Check REJECT_ALL =
+            file -> doesNotWork(Files.readString(Path.of(file.getRemote())));
+
     @TempDir
     Path tmp;
+
+    private static void doesNotWork(String content) throws IOException {
+        throw new IOException("does not work: " + content);
+    }
+
+    private static BinaryCache.Writer content(String content) {
+        return target -> target.write(content, StandardCharsets.UTF_8.name());
+    }
 
     private static List<String> names(Path dir) throws IOException {
         try (Stream<Path> files = Files.list(dir)) {
@@ -50,8 +65,10 @@ class BinaryCacheTest {
         };
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
-            Future<BinaryCache.Result> a = pool.submit(() -> BinaryCache.populate(keyDir, "tool", writer));
-            Future<BinaryCache.Result> b = pool.submit(() -> BinaryCache.populate(keyDir, "tool", writer));
+            Future<BinaryCache.Result> a =
+                    pool.submit(() -> BinaryCache.populate(keyDir, "tool", writer, ACCEPT, TaskListener.NULL));
+            Future<BinaryCache.Result> b =
+                    pool.submit(() -> BinaryCache.populate(keyDir, "tool", writer, ACCEPT, TaskListener.NULL));
             FilePath fa = a.get(30, TimeUnit.SECONDS).file();
             FilePath fb = b.get(30, TimeUnit.SECONDS).file();
             assertThat(fa.getRemote()).isEqualTo(fb.getRemote());
@@ -69,9 +86,14 @@ class BinaryCacheTest {
         Path tool = Files.writeString(dir.resolve("tool"), "old");
         FileTime mtime = FileTime.from(Instant.parse("2020-01-01T00:00:00Z"));
         Files.setLastModifiedTime(tool, mtime);
-        BinaryCache.Result result = BinaryCache.populate(new FilePath(dir.toFile()), "tool", target -> {
-            throw new AssertionError("must not write on a cache hit");
-        });
+        BinaryCache.Result result = BinaryCache.populate(
+                new FilePath(dir.toFile()),
+                "tool",
+                target -> {
+                    throw new AssertionError("must not write on a cache hit");
+                },
+                ACCEPT,
+                TaskListener.NULL);
         assertThat(result.hit()).isTrue();
         assertThat(tool).hasContent("old");
         assertThat(Files.getLastModifiedTime(tool)).isEqualTo(mtime);
@@ -80,15 +102,49 @@ class BinaryCacheTest {
     @Test
     void failedWriteLeavesNothingBehind() throws Exception {
         FilePath keyDir = new FilePath(tmp.resolve("key").toFile());
-        assertThatThrownBy(() -> BinaryCache.populate(keyDir, "tool", target -> {
-                    try (OutputStream out = target.write()) {
-                        out.write(1);
-                    }
-                    throw new IOException("download failed");
-                }))
+        assertThatThrownBy(() -> BinaryCache.populate(
+                        keyDir,
+                        "tool",
+                        target -> {
+                            try (OutputStream out = target.write()) {
+                                out.write(1);
+                            }
+                            throw new IOException("download failed");
+                        },
+                        ACCEPT,
+                        TaskListener.NULL))
                 .isInstanceOf(IOException.class)
                 .hasMessageContaining("download failed");
         assertThat(names(tmp.resolve("key"))).isEmpty();
+    }
+
+    @Test
+    void fileThatFailsTheCheckIsNotCached() throws Exception {
+        FilePath keyDir = new FilePath(tmp.resolve("key").toFile());
+        assertThatThrownBy(() -> BinaryCache.populate(keyDir, "tool", content("<html>"), REJECT_ALL, TaskListener.NULL))
+                .isInstanceOf(IOException.class)
+                .hasMessage("does not work: <html>");
+        assertThat(names(tmp.resolve("key"))).as("neither the file nor its temporary directory").isEmpty();
+    }
+
+    /** Windows only runs files named {@code .exe}, so the check has to run the file under its final name. */
+    @Test
+    void fileIsCheckedUnderItsFinalNameBeforeItIsInPlace() throws Exception {
+        Path dir = tmp.resolve("key");
+        List<Path> checked = new ArrayList<>();
+        BinaryCache.Result result =
+                BinaryCache.populate(new FilePath(dir.toFile()), "tool.exe", content("binary"), file -> {
+                    Path path = Path.of(file.getRemote());
+                    checked.add(path);
+                    assertThat(path).hasContent("binary");
+                    assertThat(dir.resolve("tool.exe")).as("not in place yet").doesNotExist();
+                }, TaskListener.NULL);
+        assertThat(result.hit()).isFalse();
+        assertThat(checked).hasSize(1);
+        assertThat(checked.get(0).getFileName()).hasToString("tool.exe");
+        assertThat(checked.get(0).getParent().getParent()).as("in a directory in the key directory").isEqualTo(dir);
+        assertThat(names(dir)).containsExactly("tool.exe");
+        assertThat(dir.resolve("tool.exe")).hasContent("binary");
     }
 
     @Test

@@ -28,7 +28,9 @@ public class ExecDownloadedNodeExporterProcess extends ExecRemoteNodeExporterPro
 				throw new RuntimeException("Could not access channel");
 			}
 			FilePath executableFile = BinaryCache.obtain(temp, listener, getExecutableName(), BinaryCache.sha256Hex(url),
-					filename, this::createTempExecutableFile, BinaryCache.download(channel, url));
+					filename, this::createTempExecutableFile, BinaryCache.download(channel, url),
+					new VersionCheck(launcherProvider, listener, getExecutableName() + " downloaded from " + url,
+							ExecRemoteNodeExporterProcessFactory.requiredVersion(info)));
 			return new ArgumentListBuilder(executableFile.getRemote());
 		} catch (InterruptedException e) {
 			listener.fatalError("InterruptedException while writing node_exporter executable %s", e);

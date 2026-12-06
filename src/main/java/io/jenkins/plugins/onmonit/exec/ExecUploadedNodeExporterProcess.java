@@ -27,7 +27,8 @@ public class ExecUploadedNodeExporterProcess extends ExecRemoteNodeExporterProce
 						try (OutputStream w = target.write()) {
 							ResourceUtil.writeNodeExporter(w, info.getOs(), info.isAmd64());
 						}
-					});
+					}, new VersionCheck(launcherProvider, listener, getExecutableName() + " uploaded from " + source
+							+ " on the controller", ExecRemoteNodeExporterProcessFactory.requiredVersion(info)));
 			return new ArgumentListBuilder(executableFile.getRemote());
 		} catch (InterruptedException e) {
 			listener.fatalError("InterruptedException while writing node_exporter executable %s", e);

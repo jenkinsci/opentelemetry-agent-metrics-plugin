@@ -40,7 +40,7 @@ public class ExecRemoteNodeExporterProcessFactory extends RemoteNodeExporterProc
 			/*
 			 * `node_exporter --version` should always return 0. For the moment we explicitly require version 1.9.1
 			 */
-			String expectedVersion = "win".equals(info.getOs()) ? "version 0.31.3" : "version 1.9.1";
+			String expectedVersion = requiredVersion(info);
 			if (status == 0 && version.contains(expectedVersion)) {
 				return true;
 			}
@@ -66,5 +66,13 @@ public class ExecRemoteNodeExporterProcessFactory extends RemoteNodeExporterProc
 											boolean debug)
 			throws Throwable {
 		return new ExecRemoteNodeExporterProcess(launcherProvider, listener, info, temp, envCookie, additionalOptions, debug);
+	}
+
+	/**
+	 * What {@code --version} of the exporter this plugin requires on {@code info}'s OS prints: windows_exporter's
+	 * version on Windows, node_exporter's elsewhere.
+	 */
+	static String requiredVersion(ComputerInfo info) {
+		return "win".equals(info.getOs()) ? "version 0.31.3" : "version 1.9.1";
 	}
 }

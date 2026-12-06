@@ -172,14 +172,20 @@ first build on that agent instead of by every build. The build log shows either
     Replacing a file there with a different one under the same name therefore uses a new cache entry.
   * downloaded: the SHA-256 (hex) of the full download URL (base URL + file name). Changing the base URL uses a new
     cache entry; replacing the file served at the same URL does **not**, so clean the cache after doing that.
-* **Concurrency:** a file is written to a temporary name and atomically renamed into place, so concurrent builds on
-  the same agent are safe and a file under its final name is always complete.
+* **Checks:** before caching an executable, the plugin runs it on the agent with `--version`, as it does for the
+  executables on the `PATH`. Only an executable that exits with status 0 and prints the version this plugin requires
+  is cached. Anything else, such as an HTML page that a proxy or mirror answered with, is not: the build log says what
+  `--version` printed (or why it could not run) and where the file came from (the download URL or the file on the
+  controller), and the plugin tries the next source, as when a download fails.
+* **Concurrency:** a file is written to a temporary directory next to its final place, checked there, and atomically
+  moved into place, so concurrent builds on the same agent are safe and a file under its final name is always
+  complete.
 * **No automatic cleanup:** old versions and keys are intentionally never deleted, so that after a plugin rollback
   the agents reuse the version they already have. Administrators can clean
   `<agent root>/caches/opentelemetry-agent-metrics/` themselves when needed. It is safe to delete while no build
   using `onMonit` runs on that agent; the next build populates it again.
 * **Off switch:** start the Jenkins **controller** JVM with `-Dio.jenkins.plugins.onmonit.cacheBinaries=false` to
-  disable the cache and go back to a per-build copy in the workspace `@tmp` directory.
+  disable the cache and go back to a per-build copy in the workspace `@tmp` directory, which is not checked.
 
 ### (Optional) Using insecure http protocol
 
