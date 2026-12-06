@@ -149,6 +149,26 @@ class OtlpExporterSettingsTest {
     }
 
     @Test
+    void malformedHeaderWarns() {
+        var s = resolve(ENDPOINT, "https://c:4317", HEADERS, "Bearer abc,c=d");
+        assertThat(s.headers()).containsExactly(entry("c", "d"));
+        assertThat(s.warnings())
+                .singleElement()
+                .asString()
+                .startsWith("OTEL_EXPORTER_OTLP_HEADERS member #1 has no key");
+    }
+
+    @Test
+    void malformedMetricsHeaderWarningNamesMetricsVariable() {
+        var s = resolve(ENDPOINT, "https://c:4317", HEADERS, "a=1", METRICS_HEADERS, "Bearer abc");
+        assertThat(s.headers()).isEmpty();
+        assertThat(s.warnings())
+                .singleElement()
+                .asString()
+                .startsWith("OTEL_EXPORTER_OTLP_METRICS_HEADERS member #1 has no key");
+    }
+
+    @Test
     void httpsGrpcIsNotInsecure() {
         assertThat(resolve(ENDPOINT, "https://c:4317").insecure()).isFalse();
     }

@@ -142,6 +142,19 @@ class ONMonitoringStepTest {
         j.assertLogContains("[on-monit] Unsupported OTEL_EXPORTER_OTLP_PROTOCOL value 'thrift'; using grpc", run);
     }
 
+    /** Malformed header members are reported in the build log by number and key, never by value: values hold credentials. */
+    @Test
+    void malformedHeadersWarnInBuildLogWithoutTheirValues(JenkinsRule j) throws Exception {
+        agent(j);
+        globalEnv(j, "OTEL_EXPORTER_OTLP_HEADERS", "Bearer keyless-secret,X-Api-Key=encoded-secret%zz");
+        WorkflowRun run = j.buildAndAssertSuccess(job(j, "p", onNode("echo 'x'")));
+        assertThat(JenkinsRule.getLog(run))
+                .containsOnlyOnce("[on-monit] OTEL_EXPORTER_OTLP_HEADERS member #1 has no key")
+                .containsOnlyOnce(
+                        "[on-monit] OTEL_EXPORTER_OTLP_HEADERS member #2 (header X-Api-Key) has an invalid percent-encoding")
+                .doesNotContain("keyless-secret", "encoded-secret");
+    }
+
     /** The README's old gRPC TLS workaround defines an orphan otlp exporter once the protocol selects otlphttp. */
     @Test
     void legacyOtlpOptionWithHttpProtocolWarns(JenkinsRule j) throws Exception {

@@ -3,70 +3,136 @@ package io.jenkins.plugins.onmonit;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.entry;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 class OtlpHeadersTest {
 
+    private static final String HEADERS = "OTEL_EXPORTER_OTLP_HEADERS";
+
+    /** The warnings of the {@link #parse(String)} calls of the current test. */
+    private final List<String> warnings = new ArrayList<>();
+
+    private Map<String, String> parse(String raw) {
+        return OtlpHeaders.parse(HEADERS, raw, warnings);
+    }
+
     @Test
     void nullAndBlankGiveEmpty() {
-        assertThat(OtlpHeaders.parse(null)).isEmpty();
-        assertThat(OtlpHeaders.parse("  ")).isEmpty();
+        assertThat(parse(null)).isEmpty();
+        assertThat(parse("  ")).isEmpty();
+        assertThat(warnings).isEmpty();
     }
 
     @Test
     void singlePair() {
-        assertThat(OtlpHeaders.parse("Authorization=Bearer test-token"))
+        assertThat(parse("Authorization=Bearer test-token"))
                 .containsExactly(entry("Authorization", "Bearer test-token"));
     }
 
     @Test
     void customKey() {
-        assertThat(OtlpHeaders.parse("X-Api-Key=abc")).containsExactly(entry("X-Api-Key", "abc"));
+        assertThat(parse("X-Api-Key=abc")).containsExactly(entry("X-Api-Key", "abc"));
     }
 
     @Test
     void multiplePairsKeepOrder() {
-        assertThat(OtlpHeaders.parse("a=b,Authorization=Bearer x"))
+        assertThat(parse("a=b,Authorization=Bearer x"))
                 .containsExactly(entry("a", "b"), entry("Authorization", "Bearer x"));
     }
 
     @Test
     void trimsKeysAndValues() {
-        assertThat(OtlpHeaders.parse(" a = b , c=d ")).containsExactly(entry("a", "b"), entry("c", "d"));
+        assertThat(parse(" a = b , c=d ")).containsExactly(entry("a", "b"), entry("c", "d"));
     }
 
     @Test
     void percentDecodesValue() {
-        assertThat(OtlpHeaders.parse("Authorization=Basic%20abc")).containsExactly(entry("Authorization", "Basic abc"));
-        assertThat(OtlpHeaders.parse("k=caf%C3%A9")).containsExactly(entry("k", "café"));
-        assertThat(OtlpHeaders.parse("k=a%2Cb%3Dc")).containsExactly(entry("k", "a,b=c"));
+        assertThat(parse("Authorization=Basic%20abc")).containsExactly(entry("Authorization", "Basic abc"));
+        assertThat(parse("k=caf%C3%A9")).containsExactly(entry("k", "café"));
+        assertThat(parse("k=a%2Cb%3Dc")).containsExactly(entry("k", "a,b=c"));
     }
 
     @Test
     void plusAndEqualsStayLiteral() {
-        assertThat(OtlpHeaders.parse("Authorization=Basic YWJj+ZA=="))
+        assertThat(parse("Authorization=Basic YWJj+ZA=="))
                 .containsExactly(entry("Authorization", "Basic YWJj+ZA=="));
+    }
+
+    /** Spaces inside a value, empty members (a trailing comma) and percent-encodings need no warning. */
+    @Test
+    void wellFormedMembersDoNotWarn() {
+        parse("Authorization=Bearer abc, a = b ,,k=caf%C3%A9,p=YWJj+ZA==,");
+        assertThat(warnings).isEmpty();
     }
 
     @Test
     void skipsMalformedMembers() {
-        assertThat(OtlpHeaders.parse("novalue,=x,,a=b,")).containsExactly(entry("a", "b"));
+        assertThat(parse("novalue,=x,,a=b,")).containsExactly(entry("a", "b"));
+        assertThat(warnings).hasSize(2);
+    }
+
+    /** onMonit 2.0.x sent a value without key as the Authorization header; the warning says how to keep that. */
+    @Test
+    void memberWithoutKeyWarnsHowToSendItAsAuthorization() {
+        assertThat(parse("Bearer abc")).isEmpty();
+        assertThat(warnings)
+                .containsExactly(HEADERS + " member #1 has no key (expected key=value); ignoring it. onMonit 2.0.x sent "
+                        + "such a value as the Authorization header; to keep sending it, write it as "
+                        + "Authorization=<value>");
+    }
+
+    /** Empty members count, so that the number is the position in the variable. */
+    @Test
+    void warningsNumberMembersByPosition() {
+        assertThat(parse("novalue,,=x,a=b")).containsExactly(entry("a", "b"));
+        assertThat(warnings)
+                .satisfiesExactly(
+                        w -> assertThat(w).startsWith(HEADERS + " member #1 has no key"),
+                        w -> assertThat(w).startsWith(HEADERS + " member #3 has no key"));
     }
 
     @Test
     void malformedPercentKeepsRawValue() {
-        assertThat(OtlpHeaders.parse("k=100%")).containsExactly(entry("k", "100%"));
+        assertThat(parse("k=100%")).containsExactly(entry("k", "100%"));
+        assertThat(warnings)
+                .containsExactly(HEADERS + " member #1 (header k) has an invalid percent-encoding; using its value as is "
+                        + "(write a literal % as %25)");
     }
 
     @Test
     void controlCharactersDropPair() {
-        assertThat(OtlpHeaders.parse("k=a%0Ab,c=d")).containsExactly(entry("c", "d"));
+        assertThat(parse("k=a%0Ab,c=d")).containsExactly(entry("c", "d"));
+        assertThat(warnings).containsExactly(HEADERS + " member #1 (header k) contains control characters; ignoring it");
+    }
+
+    /** A dropped member is not also said to be used as is. */
+    @Test
+    void controlCharactersInAnUndecodableValueWarnOnce() {
+        assertThat(parse("k=%zz\u0001x")).isEmpty();
+        assertThat(warnings).containsExactly(HEADERS + " member #1 (header k) contains control characters; ignoring it");
+    }
+
+    /**
+     * A key that is not a header name is not named: it may be the start of a credential written without key, cut at an
+     * {@code =} in it, or hold control characters.
+     */
+    @Test
+    void keyThatIsNotAHeaderNameIsNotNamed() {
+        parse("Basic YWJj=%zz");
+        parse("a\u0001b=c");
+        assertThat(warnings)
+                .containsExactly(
+                        HEADERS + " member #1 has an invalid percent-encoding; using its value as is (write a literal % "
+                                + "as %25)",
+                        HEADERS + " member #1 contains control characters; ignoring it");
     }
 
     @Test
     void duplicateKeyLastWins() {
-        assertThat(OtlpHeaders.parse("k=1,k=2")).containsExactly(entry("k", "2"));
+        assertThat(parse("k=1,k=2")).containsExactly(entry("k", "2"));
     }
 
     @Test
@@ -76,7 +142,7 @@ class OtlpHeadersTest {
 
     @Test
     void yamlBlockOneLinePerHeader() {
-        assertThat(OtlpHeaders.toYamlBlock(OtlpHeaders.parse("a=b,X-Api-Key=abc")))
+        assertThat(OtlpHeaders.toYamlBlock(parse("a=b,X-Api-Key=abc")))
                 .isEqualTo("headers:\n      \"a\": \"b\"\n      \"X-Api-Key\": \"abc\"");
     }
 
