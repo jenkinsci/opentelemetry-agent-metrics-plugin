@@ -163,7 +163,7 @@ class BinarySourcingTest {
             return List.of();
         }
         try (Stream<Path> files = Files.walk(root)) {
-            return files.filter(f -> f.getFileName().toString().endsWith(".tmp"))
+            return files.filter(f -> f.getFileName().toString().contains(".tmp"))
                     .toList();
         }
     }
