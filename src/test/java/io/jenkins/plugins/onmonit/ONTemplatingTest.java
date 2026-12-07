@@ -8,11 +8,14 @@ import hudson.model.TaskListener;
 import io.jenkins.plugins.onmonit.testing.FastScrapeTemplate;
 import io.jenkins.plugins.onmonit.testing.RenderedConfig;
 import java.util.Map;
+import java.util.UUID;
+import java.util.logging.Level;
 import org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition;
 import org.jenkinsci.plugins.workflow.job.WorkflowJob;
 import org.jenkinsci.plugins.workflow.job.WorkflowRun;
 import org.junit.jupiter.api.Test;
 import org.jvnet.hudson.test.JenkinsRule;
+import org.jvnet.hudson.test.LogRecorder;
 import org.jvnet.hudson.test.MockFolder;
 import org.jvnet.hudson.test.junit.jupiter.WithJenkins;
 
@@ -172,6 +175,29 @@ class ONTemplatingTest {
         assertThat(renderTopLevel(j, ENDPOINT, "Authorization=Bearer test-token", null)
                         .otlpHeaders())
                 .isEqualTo(Map.of("Authorization", "Bearer test-token"));
+    }
+
+    /**
+     * The controller-log warning about the deprecated otlpAuthHeader is logged once for a template, not on every build,
+     * and again once the template changes.
+     */
+    @Test
+    void deprecatedAuthHeaderWarningIsLoggedOncePerTemplate(JenkinsRule j) throws Exception {
+        // A template of its own: the warning is remembered for the JVM, which other tests share.
+        String standalone =
+                "headers:\n      Authorization: '[[${otlpAuthHeader}]]'\n      X-Test: '" + UUID.randomUUID() + "'";
+        FastScrapeTemplate.apply(FastScrapeTemplate.builtIn().replace("[(${otlpHeadersYaml})]", standalone));
+        WorkflowRun run = runJob(j, j.jenkins, "p");
+        try (LogRecorder logs = new LogRecorder().record(ONTemplating.class, Level.WARNING).capture(10)) {
+            render(run, env(run, ENDPOINT, "Authorization=Bearer a", null));
+            render(run, env(run, ENDPOINT, "Authorization=Bearer b", null));
+            assertThat(logs.getMessages()).filteredOn(m -> m.contains("deprecated otlpAuthHeader")).hasSize(1);
+
+            FastScrapeTemplate.apply(FastScrapeTemplate.builtIn()
+                    .replace("[(${otlpHeadersYaml})]", standalone.replace("X-Test", "X-Other")));
+            render(run, env(run, ENDPOINT, "Authorization=Bearer c", null));
+            assertThat(logs.getMessages()).filteredOn(m -> m.contains("deprecated otlpAuthHeader")).hasSize(2);
+        }
     }
 
     @Test

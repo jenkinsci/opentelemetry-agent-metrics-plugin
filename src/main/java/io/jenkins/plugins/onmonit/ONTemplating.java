@@ -3,6 +3,7 @@ package io.jenkins.plugins.onmonit;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -18,6 +19,9 @@ import org.thymeleaf.templateresolver.StringTemplateResolver;
 public class ONTemplating {
 
     private static final Logger LOGGER = Logger.getLogger(ONTemplating.class.getName());
+
+    /** The last template warned about for the deprecated otlpAuthHeader, so that it is not warned about per build. */
+    private static final AtomicReference<String> WARNED_TEMPLATE = new AtomicReference<>();
 
     private static volatile TemplateEngine defaultTemplateEngine = null;
     private static volatile TemplateEngine configTemplateEngine = null;
@@ -109,11 +113,16 @@ public class ONTemplating {
         context.setVariable("otlpHeaders", otlpHeaders);
         context.setVariable("otlpHeadersYaml", otlpHeadersYaml);
         // Deprecated variables, kept for custom templates written against the old default.
-        if (usesStandaloneAuthHeader(ONMonitConfig.get().getOtelConfigTemplate())) {
+        String template = ONMonitConfig.get().getOtelConfigTemplate();
+        if (usesStandaloneAuthHeader(template)) {
             // The template uses otlpAuthHeader without otlpAuthHeaderBefore, e.g. "Authorization: '[[${otlpAuthHeader}]]'":
-            // keep its old meaning, the value of the (first) header.
-            LOGGER.log(Level.WARNING, "The custom OTEL config template uses the deprecated otlpAuthHeader variable; "
-                    + "use otlpHeadersYaml or otlpHeaders instead");
+            // keep its old meaning, the value of the (first) header. Warn once per template, not on every build.
+            if (!template.equals(WARNED_TEMPLATE.getAndSet(template))) {
+                LOGGER.log(
+                        Level.WARNING,
+                        "The custom OTEL config template uses the deprecated otlpAuthHeader variable; "
+                                + "use otlpHeadersYaml or otlpHeaders instead (logged once per template)");
+            }
             context.setVariable("otlpAuthHeaderBefore", "");
             context.setVariable("otlpAuthHeader", otlpHeaders.values().stream().findFirst().orElse(""));
         } else {
