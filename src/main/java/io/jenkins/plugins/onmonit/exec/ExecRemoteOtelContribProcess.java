@@ -107,6 +107,9 @@ public class ExecRemoteOtelContribProcess implements RemoteOtelContribProcess {
 			}
 			Thread.sleep(100);
 		}
+		if (!proc.isAlive()) {
+			awaitOutput(proc);
+		}
 		if (stopped && !proc.isAlive()) {
 			// Killed by stop(), for example when the onMonit body ended during a restart: nothing to report.
 			throw new AbortException("otelcol-contrib was stopped while starting");
@@ -127,6 +130,19 @@ public class ExecRemoteOtelContribProcess implements RemoteOtelContribProcess {
 	int retainedOutputSize() {
 		StartupOutput output = startupOutput;
 		return output == null ? 0 : output.size();
+	}
+
+	/**
+	 * Waits until all output of the ended collector has arrived, before it is reported. On an agent, the process can
+	 * be reported as ended while its last output, often the reason it ended, is still on its way to the controller:
+	 * only {@link Proc#join()} waits for that.
+	 */
+	private static void awaitOutput(Proc proc) throws InterruptedException {
+		try {
+			proc.join();
+		} catch (IOException e) {
+			// The channel failed: report the output that has arrived.
+		}
 	}
 
 	protected ArgumentListBuilder getCmd() throws IOException, InterruptedException {
