@@ -542,8 +542,9 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 
 	private void stopAndComplete(BodyOutcome outcome) {
 		// Looked up once, before the check below, for the cleanup and for its retry if stop() cuts it short: from the
-		// check on, stop() interrupts this thread, and the lookups, which wait on the CPS VM thread, must not be what
-		// it interrupts. An interrupt before it just means that stop() has taken over.
+		// check on, stop() interrupts this thread, and the lookups, which can block until the Pipeline program has been
+		// loaded (CpsStepContext waits for the execution's program promise), must not be what it interrupts. An
+		// interrupt before it just means that stop() has taken over.
 		Launcher launcher = null;
 		FilePath tmpDir = null;
 		if (launchCollector) {
