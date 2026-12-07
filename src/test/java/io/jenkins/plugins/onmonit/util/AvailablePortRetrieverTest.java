@@ -15,8 +15,8 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
-import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -126,25 +126,80 @@ class AvailablePortRetrieverTest {
     }
 
     @Test
+    void getAvailablePortRejectsMissingChannelWithoutWrapping() {
+        Launcher noChannel = new Launcher.LocalLauncher(TaskListener.NULL, null);
+        assertThatThrownBy(() -> AvailablePortRetriever.getAvailablePort(noChannel, 39100, 39200))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    /**
+     * Callers that find no semaphore all wait for the channel's monitor (held here), so a get followed by a set
+     * without a guard always interleaves, and each caller would end up with its own semaphore.
+     */
+    @Test
     void concurrentCallersGetTheSameSemaphore() throws Exception {
         Channel channel = openChannel("concurrent");
         try {
             Launcher launcher = launcher(channel);
-            int callers = 8;
-            CyclicBarrier start = new CyclicBarrier(callers);
-            List<Future<Semaphore>> results = new ArrayList<>();
-            for (int i = 0; i < callers; i++) {
-                results.add(executor.submit(() -> {
-                    start.await(10, TimeUnit.SECONDS);
-                    return AvailablePortRetriever.getSyncOjbectForLauncher(launcher);
-                }));
+            List<Thread> threads = new ArrayList<>();
+            Semaphore[] got = new Semaphore[4];
+            synchronized (channel) {
+                for (int i = 0; i < got.length; i++) {
+                    int n = i;
+                    Thread t = new Thread(() -> got[n] = AvailablePortRetriever.getSyncOjbectForLauncher(launcher));
+                    threads.add(t);
+                    t.start();
+                }
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                while (threads.stream().anyMatch(t -> t.getState() != Thread.State.BLOCKED)
+                        && System.nanoTime() < deadline) {
+                    Thread.sleep(10);
+                }
             }
-            Semaphore expected = results.get(0).get(30, TimeUnit.SECONDS);
-            for (Future<Semaphore> result : results) {
-                assertThat(result.get(30, TimeUnit.SECONDS)).isSameAs(expected);
+            for (Thread t : threads) {
+                t.join(10_000);
             }
+            assertThat(Arrays.stream(got).distinct().count()).isEqualTo(1);
+            assertThat(got[0]).isNotNull();
         } finally {
             channel.close();
+        }
+    }
+
+    /** A send stuck on one channel holds its monitor. That must not hold up the lookups on other channels. */
+    @Test
+    void stuckChannelDoesNotBlockOtherChannels() throws Exception {
+        Channel stuck = openChannel("stuck");
+        Channel other = openChannel("other");
+        try {
+            Future<Semaphore> stuckLookup;
+            synchronized (stuck) {
+                // creating the semaphore of the stuck channel waits for its monitor
+                stuckLookup = executor.submit(() -> AvailablePortRetriever.getSyncOjbectForLauncher(launcher(stuck)));
+                Thread.sleep(500);
+                assertThat(stuckLookup.isDone()).isFalse();
+
+                Future<Semaphore> otherLookups = executor.submit(() -> {
+                    Launcher otherLauncher = launcher(other);
+                    Semaphore lock = AvailablePortRetriever.getSyncOjbectForLauncher(otherLauncher);
+                    lock.acquire();
+                    try {
+                        assertThat(AvailablePortRetriever.getAvailablePort(otherLauncher, 39100, 39200).getPort())
+                                .isBetween(39100, 39199);
+                    } finally {
+                        lock.release();
+                    }
+                    // a semaphore that already exists is found without any lock
+                    return AvailablePortRetriever.getSyncOjbectForLauncher(otherLauncher);
+                });
+                assertThat(otherLookups.get(30, TimeUnit.SECONDS)).isNotNull();
+                assertThat(stuckLookup.isDone()).isFalse();
+            }
+            assertThat(stuckLookup.get(30, TimeUnit.SECONDS))
+                    .isSameAs(AvailablePortRetriever.getSyncOjbectForLauncher(launcher(stuck)));
+        } finally {
+            stuck.close();
+            other.close();
         }
     }
 }

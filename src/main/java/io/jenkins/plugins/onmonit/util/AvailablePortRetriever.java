@@ -20,9 +20,6 @@ public class AvailablePortRetriever {
 	private static final ChannelProperty<Semaphore> PORT_SYNC =
 			new ChannelProperty<>(Semaphore.class, "on-monit port retrieval lock");
 
-	/** Guards the creation of a channel's semaphore: {@link Channel} has no atomic put-if-absent for properties. */
-	private static final Object CREATE_LOCK = new Object();
-
 	/** For channels that are not a {@link Channel}, which means the controller's own {@code LocalChannel}. */
 	private static final Semaphore LOCAL_SYNC = new Semaphore(1);
 
@@ -37,7 +34,13 @@ public class AvailablePortRetriever {
 		if (!(ch instanceof Channel channel)) {
 			return LOCAL_SYNC;
 		}
-		synchronized (CREATE_LOCK) {
+		Semaphore existing = channel.getProperty(PORT_SYNC);
+		if (existing != null) {
+			return existing;
+		}
+		// Channel has no atomic put-if-absent for properties. setProperty takes the channel's monitor anyway, so
+		// create under it: a send that is stuck on this channel then only holds up callers for this channel.
+		synchronized (channel) {
 			Semaphore semaphore = channel.getProperty(PORT_SYNC);
 			if (semaphore == null) {
 				semaphore = new Semaphore(1);
@@ -48,12 +51,9 @@ public class AvailablePortRetriever {
 	}
 
 	public static AvailablePort getAvailablePort(Launcher launcher, int basePort, int maxPort) {
+		VirtualChannel ch = launcher.getChannel();
+		Semaphore syncObj = getSyncObject(ch);
 		try {
-			VirtualChannel ch = launcher.getChannel();
-			if (ch == null) {
-				throw new IllegalArgumentException("Channel is null");
-			}
-			Semaphore syncObj = getSyncObject(ch);
 			if (syncObj.availablePermits() != 0) {
 				throw new IllegalArgumentException("Caller is supposed to sync");
 			}
