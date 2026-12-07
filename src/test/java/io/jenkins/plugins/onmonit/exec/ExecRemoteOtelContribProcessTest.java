@@ -77,6 +77,24 @@ class ExecRemoteOtelContribProcessTest {
     }
 
     /**
+     * The collector keeps printing after it is ready (its debug exporter prints every scrape). None of that is kept:
+     * the controller would otherwise hold it until the collector stops.
+     */
+    @Test
+    void outputAfterTheReadyLineIsNotKept() throws Exception {
+        ExecRemoteOtelContribProcess oc = process(StandIn.CHATTER_LINES_ARG + 3000);
+        try {
+            oc.start(listener, "receivers: {}\n");
+            Path done = markerDir.resolve(StandIn.CHATTER_DONE_FILE);
+            Awaitility.await().atMost(Duration.ofSeconds(60)).until(() -> Files.exists(done));
+            // three million characters were printed after the ready line
+            assertThat(oc.retainedOutputSize()).isLessThan(64 * 1024);
+        } finally {
+            oc.stop(listener);
+        }
+    }
+
+    /**
      * A collector stopped while it is starting, as {@code onMonit} does when its body ends during a restart, fails the
      * start without reporting a failed start in the build log: nothing went wrong with the collector.
      */

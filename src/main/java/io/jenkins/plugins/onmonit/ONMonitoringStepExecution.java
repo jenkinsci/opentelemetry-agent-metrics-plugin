@@ -726,7 +726,7 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 		EnvVars environment = getEnvironment();
 		OtlpExporterSettings otlp = OtlpExporterSettings.resolve(environment);
 		printOtlpWarnings(listener, otlp);
-		String config = templating.renderTemplate(templating.getJobContext(build, environment, usedPort, otlp));
+		String config = templating.renderTemplate(templating.getJobContext(build, environment, usedPort, otlp, debug));
 		if (debug) {
 			listener.getLogger().println("[on-monit] otel-collector config:\n" + config);
 		}

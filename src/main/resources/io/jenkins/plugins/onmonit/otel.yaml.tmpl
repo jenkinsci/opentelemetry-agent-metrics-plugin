@@ -7,8 +7,10 @@ receivers:
           static_configs:
             - targets: ['localhost:[[${nePort}]]']
 exporters:
+[# th:if="${debug}"]
   debug:
     verbosity: detailed
+[/]
   [(${otlpExporter})]:
     [(${otlpEndpointKey})]: [(${yaml.quote(otlpEndpoint)})]
 [# th:if="${otlpInsecure}"]
@@ -61,4 +63,4 @@ service:
     metrics:
       receivers: [prometheus/ci]
       processors: [resourcedetection, transform/ci, resource/ci] # [batch, resourcedetection]
-      exporters: [ [(${otlpExporter})], debug ]
+      exporters: [ [(${otlpExporter})][# th:if="${debug}"], debug[/] ]
