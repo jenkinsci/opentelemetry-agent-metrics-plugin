@@ -136,27 +136,50 @@ class BinaryCacheTest {
         assertThatThrownBy(() -> BinaryCache.populate(keyDir, "tool", content("<html>"), REJECT_ALL, TaskListener.NULL))
                 .isInstanceOf(IOException.class)
                 .hasMessage("does not work: <html>");
-        assertThat(names(tmp.resolve("key"))).as("neither the file nor its temporary directory").isEmpty();
+        assertThat(names(tmp.resolve("key"))).as("neither the file nor its temporary file").isEmpty();
     }
 
-    /** Windows only runs files named {@code .exe}, so the check has to run the file under its final name. */
+    /**
+     * Windows only runs files named {@code .exe}, so the checked file keeps that extension. And it cannot run a file
+     * whose path is 260 characters or longer, which a temporary directory under the key directory made the checked
+     * path on ci.jenkins.io: so the checked file is directly in the key directory, with a name no longer than the
+     * final one.
+     */
     @Test
-    void fileIsCheckedUnderItsFinalNameBeforeItIsInPlace() throws Exception {
+    void exeIsCheckedAsAnExeNextToItsFinalPlaceBeforeItIsInPlace() throws Exception {
+        String filename = "windows_exporter-0.31.3-amd64.exe";
         Path dir = tmp.resolve("key");
+        Path checked = populateRecordingChecked(dir, filename);
+        assertThat(checked.getFileName().toString()).endsWith(".tmp.exe");
+        assertThat(checked.getParent()).as("directly in the key directory").isEqualTo(dir);
+        assertThat(checked.toString().length())
+                .as("length of the checked path %s", checked)
+                .isLessThanOrEqualTo(dir.resolve(filename).toString().length());
+        assertThat(names(dir)).containsExactly(filename);
+        assertThat(dir.resolve(filename)).hasContent("binary");
+    }
+
+    @Test
+    void fileWithoutExeExtensionIsCheckedWithoutOne() throws Exception {
+        Path dir = tmp.resolve("key");
+        Path checked = populateRecordingChecked(dir, "node_exporter-1.9.1.linux-amd64");
+        assertThat(checked.getFileName().toString()).startsWith("new").endsWith(".tmp");
+        assertThat(checked.getParent()).as("directly in the key directory").isEqualTo(dir);
+        assertThat(names(dir)).containsExactly("node_exporter-1.9.1.linux-amd64");
+    }
+
+    /** Populates {@code dir/filename} with a file that is checked before it is in place; returns the checked path. */
+    private static Path populateRecordingChecked(Path dir, String filename) throws Exception {
         List<Path> checked = new ArrayList<>();
-        BinaryCache.Result result =
-                BinaryCache.populate(new FilePath(dir.toFile()), "tool.exe", content("binary"), file -> {
-                    Path path = Path.of(file.getRemote());
-                    checked.add(path);
-                    assertThat(path).hasContent("binary");
-                    assertThat(dir.resolve("tool.exe")).as("not in place yet").doesNotExist();
-                }, TaskListener.NULL);
+        BinaryCache.Result result = BinaryCache.populate(new FilePath(dir.toFile()), filename, content("binary"), file -> {
+            Path path = Path.of(file.getRemote());
+            checked.add(path);
+            assertThat(path).hasContent("binary");
+            assertThat(dir.resolve(filename)).as("not in place yet").doesNotExist();
+        }, TaskListener.NULL);
         assertThat(result.hit()).isFalse();
         assertThat(checked).hasSize(1);
-        assertThat(checked.get(0).getFileName()).hasToString("tool.exe");
-        assertThat(checked.get(0).getParent().getParent()).as("in a directory in the key directory").isEqualTo(dir);
-        assertThat(names(dir)).containsExactly("tool.exe");
-        assertThat(dir.resolve("tool.exe")).hasContent("binary");
+        return checked.get(0);
     }
 
     @Test

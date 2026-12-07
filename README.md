@@ -184,8 +184,8 @@ first build on that agent instead of by every build. The build log shows either
   `--version` printed (or why it could not run) and where the file came from (the download URL or the file on the
   controller), and the plugin tries the next source, as when a download fails. A cached executable is checked the
   same way before each use, and replaced if it fails, for example after it was damaged.
-* **Concurrency:** a file is written to a temporary directory next to its final place, checked there, and atomically
-  moved into place, so concurrent builds on the same agent are safe and a file under its final name is always
+* **Concurrency:** a file is written to a uniquely named temporary file next to its final place, checked there, and
+  atomically moved into place, so concurrent builds on the same agent are safe and a file under its final name is always
   complete.
 * **No automatic cleanup:** old versions and keys are intentionally never deleted, so that after a plugin rollback
   the agents reuse the version they already have. Administrators can clean
