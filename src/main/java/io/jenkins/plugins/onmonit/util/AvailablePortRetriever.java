@@ -1,22 +1,50 @@
 package io.jenkins.plugins.onmonit.util;
 
 import hudson.Launcher;
+import hudson.remoting.Channel;
+import hudson.remoting.ChannelProperty;
 import hudson.remoting.VirtualChannel;
 import jenkins.security.MasterToSlaveCallable;
 
 import java.io.IOException;
 import java.io.Serial;
 import java.net.ServerSocket;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
 
 public class AvailablePortRetriever {
 
-	private static final Map<VirtualChannel, Semaphore> syncPortRetrieval = new ConcurrentHashMap<>();
+	/**
+	 * The semaphore of an agent connection. It is a property of the {@link Channel}, so it goes away with the channel
+	 * instead of keeping every closed channel (and the agent's {@code SlaveComputer}) reachable from a static field.
+	 */
+	private static final ChannelProperty<Semaphore> PORT_SYNC =
+			new ChannelProperty<>(Semaphore.class, "on-monit port retrieval lock");
+
+	/** Guards the creation of a channel's semaphore: {@link Channel} has no atomic put-if-absent for properties. */
+	private static final Object CREATE_LOCK = new Object();
+
+	/** For channels that are not a {@link Channel}, which means the controller's own {@code LocalChannel}. */
+	private static final Semaphore LOCAL_SYNC = new Semaphore(1);
 
 	public static Semaphore getSyncOjbectForLauncher(Launcher launcher) {
-		return syncPortRetrieval.computeIfAbsent(launcher.getChannel(), c -> new Semaphore(1));
+		return getSyncObject(launcher.getChannel());
+	}
+
+	private static Semaphore getSyncObject(VirtualChannel ch) {
+		if (ch == null) {
+			throw new IllegalArgumentException("Channel is null");
+		}
+		if (!(ch instanceof Channel channel)) {
+			return LOCAL_SYNC;
+		}
+		synchronized (CREATE_LOCK) {
+			Semaphore semaphore = channel.getProperty(PORT_SYNC);
+			if (semaphore == null) {
+				semaphore = new Semaphore(1);
+				channel.setProperty(PORT_SYNC, semaphore);
+			}
+			return semaphore;
+		}
 	}
 
 	public static AvailablePort getAvailablePort(Launcher launcher, int basePort, int maxPort) {
@@ -25,7 +53,7 @@ public class AvailablePortRetriever {
 			if (ch == null) {
 				throw new IllegalArgumentException("Channel is null");
 			}
-			Semaphore syncObj = syncPortRetrieval.computeIfAbsent(ch, c -> new Semaphore(1));
+			Semaphore syncObj = getSyncObject(ch);
 			if (syncObj.availablePermits() != 0) {
 				throw new IllegalArgumentException("Caller is supposed to sync");
 			}
