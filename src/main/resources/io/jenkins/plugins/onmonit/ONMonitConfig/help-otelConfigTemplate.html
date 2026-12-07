@@ -11,8 +11,12 @@
     </p>
     <p>
     Available variables: <code>otlpEndpoint</code>, <code>serviceName</code>, <code>jobName</code>,
-    <code>jobGroupName</code>, <code>JENKINS_URL</code>, <code>pageUrl</code>, <code>nePort</code> (number) and
+    <code>jobGroupName</code>, <code>JENKINS_URL</code>, <code>pageUrl</code>, <code>nePort</code> (number),
+    <code>debug</code> (boolean, the step's <code>debug</code> option) and
     <code>env</code> (build environment, e.g. <code>env.BUILD_ID</code>).
+    The default template adds the collector's <code>debug</code> exporter, which prints every data point, only when
+    <code>debug</code> is true. A custom template copied from an earlier default keeps that exporter, and with it the
+    output, so wrap it in <code>[# th:if="${debug}"]</code> as the default does.
     </p>
     <p>
     The OTLP exporter settings come from the <code>OTEL_EXPORTER_OTLP_*</code> variables:

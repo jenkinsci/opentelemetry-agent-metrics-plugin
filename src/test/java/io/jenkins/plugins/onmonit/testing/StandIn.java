@@ -49,6 +49,16 @@ public final class StandIn {
      */
     public static final String FAIL_FILE_ARG = "--onmonit.standin.fail-file=";
 
+    /**
+     * Command-line argument prefix giving a number of lines: an otelcol stand-in given {@code <prefix><n>} prints
+     * {@code n} lines of 1000 characters right after its ready line, like the collector's {@code debug} exporter does
+     * for every scrape, and then creates the file {@link #CHATTER_DONE_FILE} in the marker directory.
+     */
+    public static final String CHATTER_LINES_ARG = "--onmonit.standin.chatter-lines=";
+
+    /** The file an otelcol stand-in creates in the marker directory once it has printed its chatter. */
+    public static final String CHATTER_DONE_FILE = "chatter-done";
+
     /** System property set by the Windows launcher, which is a separate parent process of this JVM. */
     static final String WRAPPED_PROPERTY = "onmonit.standin.wrapped";
 
@@ -175,6 +185,19 @@ public final class StandIn {
 
         out.println(readyLine);
         out.flush();
+        String chatter = args.stream()
+                .filter(a -> a.startsWith(CHATTER_LINES_ARG))
+                .map(a -> a.substring(CHATTER_LINES_ARG.length()))
+                .reduce((a, b) -> b)
+                .orElse(null);
+        if (chatter != null && markerDir != null) {
+            String line = "x".repeat(1000);
+            for (int i = Integer.parseInt(chatter); i > 0; i--) {
+                out.println(line);
+            }
+            out.flush();
+            Files.writeString(markerDir.resolve(CHATTER_DONE_FILE), "done");
+        }
         while (true) {
             Thread.sleep(Long.MAX_VALUE);
         }

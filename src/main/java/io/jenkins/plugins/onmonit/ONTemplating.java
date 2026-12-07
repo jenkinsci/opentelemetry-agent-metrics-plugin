@@ -77,10 +77,10 @@ public class ONTemplating {
     }
 
     public org.thymeleaf.context.Context getJobContext(final Run<?, ?> run, EnvVars environment, int port) {
-        return getJobContext(run, environment, port, OtlpExporterSettings.resolve(environment));
+        return getJobContext(run, environment, port, OtlpExporterSettings.resolve(environment), false);
     }
 
-    org.thymeleaf.context.Context getJobContext(final Run<?, ?> run, EnvVars environment, int port, OtlpExporterSettings otlp) {
+    org.thymeleaf.context.Context getJobContext(final Run<?, ?> run, EnvVars environment, int port, OtlpExporterSettings otlp, boolean debug) {
         org.thymeleaf.context.Context context = new org.thymeleaf.context.Context();
         String pageUrl = Jenkins.get().getRootUrl() + run.getUrl();
         String serviceName = environment.get("OTEL_SERVICE_NAME");
@@ -94,6 +94,7 @@ public class ONTemplating {
         context.setVariable("pageUrl", pageUrl);
         context.setVariable("env", environment);
         context.setVariable("nePort", port);
+        context.setVariable("debug", debug);
         context.setVariable("serviceName", serviceName);
         context.setVariable("jobName", jobName);
         context.setVariable("jobGroupName", trimWithDefault(jobName, jobBaseName, "-"));

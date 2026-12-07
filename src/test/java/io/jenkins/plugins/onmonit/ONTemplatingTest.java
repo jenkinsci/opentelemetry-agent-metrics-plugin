@@ -76,8 +76,8 @@ class ONTemplatingTest {
         assertThat(cfg.resourceAttribute("cicd.controller.url"))
                 .isEqualTo(j.getURL().toString());
         assertThat(cfg.scrapeTarget()).isEqualTo("localhost:9100");
-        assertThat(cfg.exporterNames()).contains("otlp", "debug");
-        assertThat(cfg.pipelineExporters()).containsExactly("otlp", "debug");
+        assertThat(cfg.exporterNames()).containsExactly("otlp");
+        assertThat(cfg.pipelineExporters()).containsExactly("otlp");
     }
 
     @Test
@@ -209,12 +209,29 @@ class ONTemplatingTest {
                 .isEqualTo(name);
     }
 
+    /** The debug exporter prints every data point, so only the step's debug option adds it. */
+    @Test
+    void debugExporterIsOnlyAddedForDebug(JenkinsRule j) throws Exception {
+        WorkflowRun run = runJob(j, j.jenkins, "p");
+        EnvVars env = env(run, ENDPOINT, null, null);
+        ONTemplating t = new ONTemplating();
+        OtlpExporterSettings otlp = OtlpExporterSettings.resolve(env);
+
+        RenderedConfig without = RenderedConfig.parse(t.renderTemplate(t.getJobContext(run, env, 9100, otlp, false)));
+        assertThat(without.exporterNames()).doesNotContain("debug");
+        assertThat(without.pipelineExporters()).containsExactly("otlp");
+
+        RenderedConfig with = RenderedConfig.parse(t.renderTemplate(t.getJobContext(run, env, 9100, otlp, true)));
+        assertThat(with.exporterNames()).contains("otlp", "debug");
+        assertThat(with.pipelineExporters()).containsExactly("otlp", "debug");
+    }
+
     @Test
     void grpcHttpEndpointIsInsecure(JenkinsRule j) throws Exception {
         RenderedConfig cfg = renderWithEnv(j, "OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4317");
         assertThat(cfg.otlpExporterName()).isEqualTo("otlp");
         assertThat(cfg.otlpExporter()).containsEntry("tls", Map.of("insecure", true));
-        assertThat(cfg.pipelineExporters()).containsExactly("otlp", "debug");
+        assertThat(cfg.pipelineExporters()).containsExactly("otlp");
     }
 
     @Test
@@ -231,7 +248,7 @@ class ONTemplatingTest {
         assertThat(cfg.exporterNames()).doesNotContain("otlp");
         assertThat(cfg.otlpEndpoint()).isEqualTo("http://c:4318");
         assertThat(cfg.otlpExporter()).doesNotContainKeys("tls", "encoding");
-        assertThat(cfg.pipelineExporters()).containsExactly("otlphttp", "debug");
+        assertThat(cfg.pipelineExporters()).containsExactly("otlphttp");
     }
 
     @Test
