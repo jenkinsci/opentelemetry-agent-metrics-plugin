@@ -16,7 +16,11 @@
     <code>env</code> (build environment, e.g. <code>env.BUILD_ID</code>).
     The default template adds the collector's <code>debug</code> exporter, which prints every data point, only when
     <code>debug</code> is true. A custom template copied from an earlier default keeps that exporter, and with it the
-    output, so wrap it in <code>[# th:if="${debug}"]</code> as the default does.
+    output. To suppress that output when <code>debug</code> is false, wrap both the <code>debug:</code> exporter
+    definition and the <code>debug</code> entry in the pipeline's <code>exporters</code> list in
+    <code>[# th:if="${debug}"]</code>&hellip;<code>[/]</code>, as the default does. For example:
+    <code>exporters: [ otlp[# th:if="${debug}"], debug[/] ]</code>. If the pipeline lists <code>debug</code> without
+    defining that exporter, the collector will not start.
     </p>
     <p>
     The OTLP exporter settings come from the <code>OTEL_EXPORTER_OTLP_*</code> variables:
