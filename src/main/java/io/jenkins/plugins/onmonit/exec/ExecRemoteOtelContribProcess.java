@@ -18,6 +18,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -54,9 +55,7 @@ public class ExecRemoteOtelContribProcess implements RemoteOtelContribProcess {
 		this.listener = listener;
 		this.info = info;
 		this.temp = temp;
-		Map<String, String> overrides = new java.util.HashMap<>();
-		overrides.put(PROC_COOKIE_NAME, envCookie);
-		this.envOverrides = overrides;
+		this.envOverrides = Map.of(PROC_COOKIE_NAME, envCookie);
 		this.debug = debug;
 		FilePath configFile = temp.child(configFileName(envCookie));
 		this.configTmpChild = configFile.getName();
@@ -81,6 +80,15 @@ public class ExecRemoteOtelContribProcess implements RemoteOtelContribProcess {
 	 */
 	@Override
 	public void start(TaskListener listener, String config) throws IOException, InterruptedException {
+		start(listener, config, Map.of());
+	}
+
+	@Override
+	public void start(TaskListener listener, String config, Map<String, String> headerEnvironment)
+			throws IOException, InterruptedException {
+		Map<String, String> launchEnvironment = new HashMap<>(envOverrides);
+		// Preserve literal dollars through both Jenkins' launcher macro expansion and the collector's expansion.
+		headerEnvironment.forEach((name, value) -> launchEnvironment.put(name, value.replace("$", "$$$$")));
 		this.started = true;
 		this.stopped = false;
 
@@ -90,7 +98,7 @@ public class ExecRemoteOtelContribProcess implements RemoteOtelContribProcess {
 		ByteArrayOutputStream baos = new ByteArrayOutputStream();
 		Proc proc = launcherProvider.getLauncher().launch()
 				.cmds(cmd)
-				.envs(envOverrides)
+				.envs(launchEnvironment)
 				.stdout(debug ? new TeeOutputStream(listener.getLogger(), baos) : baos)
 				.stderr(debug ? new TeeOutputStream(listener.getLogger(), baos) : baos)
 				.start();
@@ -147,8 +155,8 @@ public class ExecRemoteOtelContribProcess implements RemoteOtelContribProcess {
 	@Override
 	public void stop(TaskListener listener, Launcher launcher) throws IOException, InterruptedException {
 		stopped = true;
-		// The temporary files are deleted whatever the kill throws, an unchecked exception from a dropped channel too:
-		// the config holds the OTLP headers. Each delete is tried on its own, so that a failed one (a file locked on
+		// The temporary files are deleted whatever the kill throws, an unchecked exception from a dropped channel too.
+		// Each delete is tried on its own, so that a failed one (a file locked on
 		// Windows, say) does not keep the other file.
 		List<Exception> failures = new ArrayList<>();
 		try {
