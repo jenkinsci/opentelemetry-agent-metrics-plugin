@@ -27,10 +27,16 @@
     A custom template that hard-codes the <code>otlp:</code> exporter ignores <code>OTEL_EXPORTER_OTLP_PROTOCOL</code>.
     </p>
     <p>
-    The headers from <code>OTEL_EXPORTER_OTLP_HEADERS</code> are available as <code>otlpHeadersYaml</code>, a ready-made
+    The OTLP headers are available as <code>otlpHeadersYaml</code>, a ready-made
     <code>headers:</code> block to insert under the exporter with <code>[(${otlpHeadersYaml})]</code>, and as
-    <code>otlpHeaders</code>, a map of header names to decoded values.
+    <code>otlpHeaders</code>, a map of header names to collector environment references. For a single header,
+    use <code>[(${yaml.quote(otlpHeaders['Authorization'])})]</code> as the YAML value.
+    These references resolve to the header values when the collector starts; the values do not appear in the
+    rendered config or its debug printout. The values remain in the collector process environment.
+    <code>env.OTEL_EXPORTER_OTLP_HEADERS</code> and <code>env.OTEL_EXPORTER_OTLP_METRICS_HEADERS</code> are no longer
+    available in the template; migrate templates that read either of them directly to the header variables above.
     The <code>otlpAuthHeaderBefore</code>, <code>otlpAuthHeader</code> and <code>otlpAuthHeaderAfter</code> variables are deprecated.
-    A template that uses <code>otlpAuthHeader</code> without <code>otlpAuthHeaderBefore</code> receives the value of the first header in it.
+    A template that uses <code>otlpAuthHeader</code> without <code>otlpAuthHeaderBefore</code> receives a reference
+    to the value of the first header.
     </p>
 </div>
