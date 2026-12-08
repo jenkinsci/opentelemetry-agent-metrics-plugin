@@ -42,6 +42,9 @@ public final class StandIn {
      */
     public static final String MARKER_DIR_ARG = "--onmonit.standin.marker-dir=";
 
+    /** Records one explicitly named test variable next to the process marker; never logs it. */
+    public static final String OBSERVE_ENV_ARG = "--onmonit.standin.observe-env=";
+
     /**
      * Command-line argument prefix naming a fail file: a stand-in given {@code <prefix><file>} exits with status 1,
      * without writing a marker, if the file exists when it starts. A test creates the file to make later starts fail,
@@ -155,6 +158,17 @@ public final class StandIn {
 
         if (markerDir != null) {
             Files.createDirectories(markerDir);
+            String observeEnv = args.stream()
+                    .filter(a -> a.startsWith(OBSERVE_ENV_ARG))
+                    .map(a -> a.substring(OBSERVE_ENV_ARG.length()))
+                    .reduce((a, b) -> b)
+                    .orElse(null);
+            if (observeEnv != null) {
+                String value = System.getenv(observeEnv);
+                if (value != null) {
+                    Files.writeString(markerDir.resolve(baseName + ".observed-env"), value);
+                }
+            }
             Path tmp = markerDir.resolve(baseName + ".tmp");
             try (OutputStream os = Files.newOutputStream(tmp)) {
                 marker.store(os, "onmonit stand-in");
