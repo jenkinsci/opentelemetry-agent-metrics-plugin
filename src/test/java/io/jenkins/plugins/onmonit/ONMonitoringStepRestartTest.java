@@ -72,6 +72,8 @@ class ONMonitoringStepRestartTest {
     private static final Duration DEAD = Duration.ofSeconds(15);
 
     private static final String AGENT = "remote";
+    private static final String HEADER_ENV = "ONMONIT_OTLP_HEADER_1";
+    private static final String RESTART_TEST_HEADER = "Bearer only-for-the-restart-test";
 
     /**
      * The body that holds the build across the restarts. {@code semaphore} waits without running anything and resumes
@@ -131,16 +133,19 @@ class ONMonitoringStepRestartTest {
     @Test
     void bodyRunningRestartsProcesses() throws Throwable {
         sessions.then(j -> {
-            WorkflowJob job = job(j, onAgent(options(), HOLD));
+            globalEnv(j, "OTEL_EXPORTER_OTLP_HEADERS", "Authorization=" + RESTART_TEST_HEADER);
+            WorkflowJob job = job(j, onAgent(options(null, null, StandIn.OBSERVE_ENV_ARG + HEADER_ENV), HOLD));
             hold(j, job);
             beforeRestart = awaitMarkers(2);
             assertAlive(beforeRestart);
+            assertCollectorHeaderEnvironment(beforeRestart);
             HeldReconnect.hold();
         });
         sessions.then(j -> {
             WorkflowRun run = build(j);
             assertStillAliveAfterRestart();
             List<Marker> afterRestart = awaitNewMarkers(2);
+            assertCollectorHeaderEnvironment(afterRestart);
             assertThat(afterRestart)
                     .extracting(Marker::role)
                     .containsExactlyInAnyOrder(StandIn.Role.OTELCOL, StandIns.exporterRole());
@@ -152,7 +157,7 @@ class ONMonitoringStepRestartTest {
             releaseHold();
             j.assertBuildStatusSuccess(j.waitForCompletion(run));
             awaitDead(StandIns.markers(markerDir), DEAD);
-            // including the one rendered before the restart, which holds the OTLP headers
+            // Including the one rendered before the restart.
             assertNoCollectorConfigLeft(beforeRestart);
         });
     }
@@ -368,7 +373,7 @@ class ONMonitoringStepRestartTest {
             j.assertBuildStatusSuccess(j.waitForCompletion(run));
             Files.writeString(gate, "open");
             awaitNothingAlive();
-            // stopping without the step context still deletes the rendered config, which holds the OTLP headers
+            // Stopping without the step context still deletes the rendered config.
             assertThat(collectorConfig(afterRestart)).doesNotExist();
         });
     }
@@ -495,8 +500,9 @@ class ONMonitoringStepRestartTest {
      * Step options for the stand-ins: their marker directory, and optionally a gate file (otelcol waits for it before
      * it is ready) and a fail file (otelcol exits at start if it exists).
      */
-    private String options(Path gate, Path fail) {
+    private String options(Path gate, Path fail, String... collectorOptions) {
         List<String> oc = new ArrayList<>(List.of(arg(StandIn.MARKER_DIR_ARG, markerDir)));
+        oc.addAll(List.of(collectorOptions));
         if (gate != null) {
             oc.add(arg(StandIn.GATE_FILE_ARG, gate));
         }
@@ -510,6 +516,18 @@ class ONMonitoringStepRestartTest {
     /** A double-quoted stand-in argument, so that a path with spaces stays one option. */
     private static String arg(String prefix, Path path) {
         return "\"" + prefix + path.toAbsolutePath().toString().replace('\\', '/') + "\"";
+    }
+
+    private void assertCollectorHeaderEnvironment(List<Marker> markers) throws IOException {
+        Marker collector = markers.stream()
+                .filter(m -> m.role() == StandIn.Role.OTELCOL)
+                .findFirst()
+                .orElseThrow();
+        Path observed = markerDir.resolve(collector.role().name() + "-" + collector.pid() + ".observed-env");
+        assertThat(Files.readString(observed)).isEqualTo(RESTART_TEST_HEADER);
+        assertThat(Files.readString(collector.configCopy()))
+                .contains("${env:" + HEADER_ENV + "}")
+                .doesNotContain(RESTART_TEST_HEADER);
     }
 
     private List<Marker> awaitMarkers(int count) {

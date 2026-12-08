@@ -150,14 +150,20 @@ class OtlpHeadersTest {
     }
 
     @Test
-    void yamlBlockOneLinePerHeader() {
-        assertThat(OtlpHeaders.toYamlBlock(parse("a=b,X-Api-Key=abc")))
-                .isEqualTo("headers:\n      \"a\": \"b\"\n      \"X-Api-Key\": \"abc\"");
+    void yamlBlockAndLaunchEnvironmentAgreeInInputOrder() {
+        var launch = new OtlpHeaders.LaunchHeaders(parse("a=b,X-Api-Key=it's \"x\" & y $z"));
+        assertThat(OtlpHeaders.toYamlBlock(launch.references()))
+                .isEqualTo("headers:\n      \"a\": \"${env:ONMONIT_OTLP_HEADER_1}\"\n"
+                        + "      \"X-Api-Key\": \"${env:ONMONIT_OTLP_HEADER_2}\"");
+        assertThat(launch.environment()).containsExactly(
+                entry("ONMONIT_OTLP_HEADER_1", "b"), entry("ONMONIT_OTLP_HEADER_2", "it's \"x\" & y $z"));
     }
 
     @Test
-    void yamlSpecialCharactersAreEscaped() {
-        assertThat(OtlpHeaders.toYamlBlock(Map.of("k", "it's \"x\" & y: z \\ $v")))
-                .isEqualTo("headers:\n      \"k\": \"it's \\\"x\\\" & y: z \\\\ $$v\"");
+    void emptyHeaderUsesTheCollectorDefaultBecauseJenkinsUnsetsEmptyOverrides() {
+        var launch = new OtlpHeaders.LaunchHeaders(parse("a="));
+        assertThat(OtlpHeaders.toYamlBlock(launch.references()))
+                .isEqualTo("headers:\n      \"a\": \"${env:ONMONIT_OTLP_HEADER_1:-}\"");
+        assertThat(launch.environment()).containsExactly(entry("ONMONIT_OTLP_HEADER_1", ""));
     }
 }

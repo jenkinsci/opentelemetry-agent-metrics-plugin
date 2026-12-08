@@ -253,6 +253,20 @@ class RealBinariesExportTest {
     }
 
     @Test
+    void yamlTypedAndEmptyHeaderValuesRemainStringsOnWire(JenkinsRule j) throws Exception {
+        setUp(j);
+        globalEnv(j, "OTEL_EXPORTER_OTLP_HEADERS",
+                "x-number=001,x-bool=true,x-map=%7Ba%3A%20b%7D,x-list=%5Ba%2Cb%5D,x-empty=");
+        WorkflowRun run = runAndAwaitExports(j, job(j, onNode(BODY)));
+        assertThat(receiver.headers(run.getId())).isNotEmpty().allSatisfy(h -> assertThat(h)
+                .containsEntry("x-number", "001")
+                .containsEntry("x-bool", "true")
+                .containsEntry("x-map", "{a: b}")
+                .containsEntry("x-list", "[a,b]")
+                .containsEntry("x-empty", ""));
+    }
+
+    @Test
     void urlEncodedHeaderOnWire(JenkinsRule j) throws Exception {
         setUp(j);
         globalEnv(j, "OTEL_EXPORTER_OTLP_HEADERS", "Authorization=Basic%20abc");
