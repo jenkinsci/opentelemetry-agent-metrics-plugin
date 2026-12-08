@@ -77,10 +77,12 @@ public class ONTemplating {
     }
 
     public org.thymeleaf.context.Context getJobContext(final Run<?, ?> run, EnvVars environment, int port) {
-        return getJobContext(run, environment, port, OtlpExporterSettings.resolve(environment));
+        OtlpExporterSettings otlp = OtlpExporterSettings.resolve(environment);
+        return getJobContext(run, environment, port, otlp, new OtlpHeaders.LaunchHeaders(otlp.headers()));
     }
 
-    org.thymeleaf.context.Context getJobContext(final Run<?, ?> run, EnvVars environment, int port, OtlpExporterSettings otlp) {
+    org.thymeleaf.context.Context getJobContext(final Run<?, ?> run, EnvVars environment, int port,
+            OtlpExporterSettings otlp, OtlpHeaders.LaunchHeaders launchHeaders) {
         org.thymeleaf.context.Context context = new org.thymeleaf.context.Context();
         String pageUrl = Jenkins.get().getRootUrl() + run.getUrl();
         String serviceName = environment.get("OTEL_SERVICE_NAME");
@@ -92,7 +94,11 @@ public class ONTemplating {
         context.setVariable("yaml", YAML_QUOTING);
         context.setVariable("JENKINS_URL", Jenkins.get().getRootUrl());
         context.setVariable("pageUrl", pageUrl);
-        context.setVariable("env", environment);
+        // Do not expose the original header inputs through a custom template's build-environment map.
+        EnvVars templateEnvironment = new EnvVars(environment);
+        templateEnvironment.remove("OTEL_EXPORTER_OTLP_HEADERS");
+        templateEnvironment.remove("OTEL_EXPORTER_OTLP_METRICS_HEADERS");
+        context.setVariable("env", templateEnvironment);
         context.setVariable("nePort", port);
         context.setVariable("serviceName", serviceName);
         context.setVariable("jobName", jobName);
@@ -103,18 +109,18 @@ public class ONTemplating {
         context.setVariable("otlpEndpointKey", otlp.endpointKey());
         context.setVariable("otlpInsecure", otlp.insecure());
         context.setVariable("otlpEncoding", otlp.encoding());
-        Map<String, String> otlpHeaders = otlp.headers();
+        Map<String, OtlpHeaders.Reference> otlpHeaders = launchHeaders.references();
         String otlpHeadersYaml = OtlpHeaders.toYamlBlock(otlpHeaders);
         context.setVariable("otlpHeaders", otlpHeaders);
         context.setVariable("otlpHeadersYaml", otlpHeadersYaml);
         // Deprecated variables, kept for custom templates written against the old default.
         if (usesStandaloneAuthHeader(ONMonitConfig.get().getOtelConfigTemplate())) {
             // The template uses otlpAuthHeader without otlpAuthHeaderBefore, e.g. "Authorization: '[[${otlpAuthHeader}]]'":
-            // keep its old meaning, the value of the (first) header.
+            // refer to the first header value, as before.
             LOGGER.log(Level.WARNING, "The custom OTEL config template uses the deprecated otlpAuthHeader variable; "
                     + "use otlpHeadersYaml or otlpHeaders instead");
             context.setVariable("otlpAuthHeaderBefore", "");
-            context.setVariable("otlpAuthHeader", otlpHeaders.values().stream().findFirst().orElse(""));
+            context.setVariable("otlpAuthHeader", otlpHeaders.values().stream().<Object>map(reference -> reference).findFirst().orElse(""));
         } else {
             // The old three-part line: the block alone renders every header.
             context.setVariable("otlpAuthHeaderBefore", otlpHeadersYaml);

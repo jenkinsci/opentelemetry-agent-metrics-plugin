@@ -15,6 +15,10 @@ public final class YamlQuoting {
      * {@code $$} as a literal {@code $}.
      */
     public String quote(Object value) {
+        if (value instanceof OtlpHeaders.Reference reference) {
+            // These plugin-generated references must be expanded by the collector, unlike ordinary YAML strings.
+            return '"' + reference.toString() + '"';
+        }
         String s = value == null ? "" : value.toString();
         StringBuilder sb = new StringBuilder(s.length() + 2).append('"');
         for (int i = 0; i < s.length(); i++) {
