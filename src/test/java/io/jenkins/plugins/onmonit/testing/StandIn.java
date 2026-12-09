@@ -168,15 +168,19 @@ public final class StandIn {
 
         if (markerDir != null) {
             Files.createDirectories(markerDir);
-            String observeEnv = args.stream()
-                    .filter(a -> a.startsWith(OBSERVE_ENV_ARG))
-                    .map(a -> a.substring(OBSERVE_ENV_ARG.length()))
-                    .reduce((a, b) -> b)
-                    .orElse(null);
-            if (observeEnv != null) {
-                String value = System.getenv(observeEnv);
-                if (value != null) {
-                    Files.writeString(markerDir.resolve(baseName + ".observed-env"), value);
+            Properties observedEnv = new Properties();
+            for (String arg : args) {
+                if (arg.startsWith(OBSERVE_ENV_ARG)) {
+                    String name = arg.substring(OBSERVE_ENV_ARG.length());
+                    String value = System.getenv(name);
+                    if (value != null) {
+                        observedEnv.setProperty(name, value);
+                    }
+                }
+            }
+            if (!observedEnv.isEmpty()) {
+                try (OutputStream os = Files.newOutputStream(markerDir.resolve(baseName + ".observed-env"))) {
+                    observedEnv.store(os, null);
                 }
             }
             Path tmp = markerDir.resolve(baseName + ".tmp");
