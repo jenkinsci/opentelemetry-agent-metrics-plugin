@@ -8,6 +8,8 @@ import hudson.FilePath;
 import hudson.Launcher;
 import hudson.model.Result;
 import hudson.model.TaskListener;
+import io.jenkins.plugins.onmonit.exec.DelegatedNodeExporterProcessFactory;
+import io.jenkins.plugins.onmonit.exec.DelegatedOtelContribProcessFactory;
 import io.jenkins.plugins.onmonit.util.ComputerInfo;
 import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
@@ -190,11 +192,29 @@ class ONMonitoringStepBodyEndTest {
 
     private static WorkflowJob job(JenkinsRule j, String script, boolean sandbox) throws Exception {
         globalEnv(j, "OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4317");
-        ExtensionList.lookup(RemoteNodeExporterProcessFactory.class).add(0, new FakeNodeExporterFactory());
-        ExtensionList.lookup(RemoteOtelContribProcessFactory.class).add(0, new FakeOtelContribFactory());
+        onlyFactory(
+                RemoteNodeExporterProcessFactory.class,
+                DelegatedNodeExporterProcessFactory.class,
+                new FakeNodeExporterFactory());
+        onlyFactory(
+                RemoteOtelContribProcessFactory.class,
+                DelegatedOtelContribProcessFactory.class,
+                new FakeOtelContribFactory());
         WorkflowJob job = j.createProject(WorkflowJob.class, "p");
         job.setDefinition(new CpsFlowDefinition(script, sandbox));
         return job;
+    }
+
+    /**
+     * Makes {@code fake} the only factory of its type. {@code ExtensionList.add(int, T)} ignores the index, so the real
+     * factory is removed instead of relying on the order. JenkinsRule starts a fresh Jenkins for each test, so nothing
+     * needs restoring.
+     */
+    private static <T> void onlyFactory(Class<T> type, Class<? extends T> real, T fake) {
+        ExtensionList<T> factories = ExtensionList.lookup(type);
+        factories.remove(factories.get(real));
+        factories.add(fake);
+        assertThat(factories).as("the fake must be the only " + type.getSimpleName()).containsExactly(fake);
     }
 
     /** Makes the fake node_exporter's {@code stop()} wait until released, once armed. */

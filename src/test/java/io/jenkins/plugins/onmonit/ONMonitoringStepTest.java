@@ -432,6 +432,7 @@ class ONMonitoringStepTest {
         WorkflowRun run = j.buildAndAssertSuccess(job(j, "p", onNode("(debug: true)", "echo 'x'")));
         j.assertLogContains("[on-monit] otel-collector config:", run);
         j.assertLogContains("Everything is ready.", run);
+        assertThat(config(otelcol()).exporterNames()).contains("debug");
     }
 
     @Test
@@ -440,6 +441,7 @@ class ONMonitoringStepTest {
         WorkflowRun run = j.buildAndAssertSuccess(job(j, "p", onNode("echo 'x'")));
         j.assertLogNotContains("[on-monit] otel-collector config:", run);
         j.assertLogNotContains("Everything is ready.", run);
+        assertThat(config(otelcol()).exporterNames()).doesNotContain("debug");
     }
 
     /**

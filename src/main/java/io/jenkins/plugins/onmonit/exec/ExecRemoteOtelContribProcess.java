@@ -12,7 +12,6 @@ import io.jenkins.plugins.onmonit.util.ComputerInfo;
 import org.apache.commons.io.output.TeeOutputStream;
 import org.apache.commons.lang3.StringUtils;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -23,6 +22,9 @@ import java.util.List;
 import java.util.Map;
 
 public class ExecRemoteOtelContribProcess implements RemoteOtelContribProcess {
+
+	/** What the collector prints when it is up. */
+	static final String READY_LINE = "Everything is ready.";
 
 	public static final String PROC_COOKIE_NAME = "_JENKINS_PM_OTEL_COLLECTOR_COOKIE";
 
@@ -41,6 +43,9 @@ public class ExecRemoteOtelContribProcess implements RemoteOtelContribProcess {
 	private final String configTmpChild;
 
 	private FilePath executableTmpChild;
+
+	/** What the collector printed during start-up, for the tests: it keeps nothing after the ready line. */
+	private volatile StartupOutput startupOutput;
 
 	private final ArgumentListBuilder cmd;
 
@@ -95,20 +100,23 @@ public class ExecRemoteOtelContribProcess implements RemoteOtelContribProcess {
 		FilePath configFile = temp.child(configTmpChild);
 		configFile.write(config, StandardCharsets.UTF_8.name());
 
-		ByteArrayOutputStream baos = new ByteArrayOutputStream();
+		StartupOutput output = new StartupOutput(READY_LINE);
+		this.startupOutput = output;
 		Proc proc = launcherProvider.getLauncher().launch()
 				.cmds(cmd)
 				.envs(launchEnvironment)
-				.stdout(debug ? new TeeOutputStream(listener.getLogger(), baos) : baos)
-				.stderr(debug ? new TeeOutputStream(listener.getLogger(), baos) : baos)
+				.stdout(debug ? new TeeOutputStream(listener.getLogger(), output) : output)
+				.stderr(debug ? new TeeOutputStream(listener.getLogger(), output) : output)
 				.start();
 		Instant timeout = Instant.now().plus(1, ChronoUnit.MINUTES);
 		while (proc.isAlive() && Instant.now().isBefore(timeout)) {
-			String output = baos.toString(StandardCharsets.UTF_8);
-			if (output.contains("Everything is ready.")) {
+			if (output.isReady()) {
 				return;
 			}
 			Thread.sleep(100);
+		}
+		if (!proc.isAlive()) {
+			awaitOutput(proc);
 		}
 		if (stopped && !proc.isAlive()) {
 			// Killed by stop(), for example when the onMonit body ended during a restart: nothing to report.
@@ -116,14 +124,33 @@ public class ExecRemoteOtelContribProcess implements RemoteOtelContribProcess {
 		}
 		if (proc.isAlive()) {
 			if (!debug) {
-				listener.getLogger().println("Failed to start otelcol-contrib, timeout after 1 minute: " + baos);
+				listener.getLogger().println("Failed to start otelcol-contrib, timeout after 1 minute: " + output);
 			}
 			throw new AbortException("Failed to start otelcol-contrib, timeout after 1 minute");
 		}
 		if (!debug) {
-			listener.getLogger().println("Failed to start otelcol-contrib: " + baos);
+			listener.getLogger().println("Failed to start otelcol-contrib: " + output);
 		}
 		throw new AbortException("Failed to start otelcol-contrib");
+	}
+
+	/** The number of bytes of collector output the process keeps. */
+	int retainedOutputSize() {
+		StartupOutput output = startupOutput;
+		return output == null ? 0 : output.size();
+	}
+
+	/**
+	 * Waits until all output of the ended collector has arrived, before it is reported. On an agent, the process can
+	 * be reported as ended while its last output, often the reason it ended, is still on its way to the controller:
+	 * only {@link Proc#join()} waits for that.
+	 */
+	private static void awaitOutput(Proc proc) throws InterruptedException {
+		try {
+			proc.join();
+		} catch (IOException e) {
+			// The channel failed: report the output that has arrived.
+		}
 	}
 
 	protected ArgumentListBuilder getCmd() throws IOException, InterruptedException {

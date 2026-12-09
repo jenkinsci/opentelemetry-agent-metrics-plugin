@@ -3,6 +3,7 @@ package io.jenkins.plugins.onmonit;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -18,6 +19,9 @@ import org.thymeleaf.templateresolver.StringTemplateResolver;
 public class ONTemplating {
 
     private static final Logger LOGGER = Logger.getLogger(ONTemplating.class.getName());
+
+    /** The last template warned about for the deprecated otlpAuthHeader, so that it is not warned about per build. */
+    private static final AtomicReference<String> WARNED_TEMPLATE = new AtomicReference<>();
 
     private static volatile TemplateEngine defaultTemplateEngine = null;
     private static volatile TemplateEngine configTemplateEngine = null;
@@ -78,11 +82,16 @@ public class ONTemplating {
 
     public org.thymeleaf.context.Context getJobContext(final Run<?, ?> run, EnvVars environment, int port) {
         OtlpExporterSettings otlp = OtlpExporterSettings.resolve(environment);
-        return getJobContext(run, environment, port, otlp, new OtlpHeaders.LaunchHeaders(otlp.headers()));
+        return getJobContext(run, environment, port, otlp, false);
     }
 
     org.thymeleaf.context.Context getJobContext(final Run<?, ?> run, EnvVars environment, int port,
-            OtlpExporterSettings otlp, OtlpHeaders.LaunchHeaders launchHeaders) {
+            OtlpExporterSettings otlp, boolean debug) {
+        return getJobContext(run, environment, port, otlp, new OtlpHeaders.LaunchHeaders(otlp.headers()), debug);
+    }
+
+    org.thymeleaf.context.Context getJobContext(final Run<?, ?> run, EnvVars environment, int port,
+            OtlpExporterSettings otlp, OtlpHeaders.LaunchHeaders launchHeaders, boolean debug) {
         org.thymeleaf.context.Context context = new org.thymeleaf.context.Context();
         String pageUrl = Jenkins.get().getRootUrl() + run.getUrl();
         String serviceName = environment.get("OTEL_SERVICE_NAME");
@@ -100,6 +109,7 @@ public class ONTemplating {
         templateEnvironment.remove("OTEL_EXPORTER_OTLP_METRICS_HEADERS");
         context.setVariable("env", templateEnvironment);
         context.setVariable("nePort", port);
+        context.setVariable("debug", debug);
         context.setVariable("serviceName", serviceName);
         context.setVariable("jobName", jobName);
         context.setVariable("jobGroupName", trimWithDefault(jobName, jobBaseName, "-"));
@@ -114,11 +124,16 @@ public class ONTemplating {
         context.setVariable("otlpHeaders", otlpHeaders);
         context.setVariable("otlpHeadersYaml", otlpHeadersYaml);
         // Deprecated variables, kept for custom templates written against the old default.
-        if (usesStandaloneAuthHeader(ONMonitConfig.get().getOtelConfigTemplate())) {
+        String template = ONMonitConfig.get().getOtelConfigTemplate();
+        if (usesStandaloneAuthHeader(template)) {
             // The template uses otlpAuthHeader without otlpAuthHeaderBefore, e.g. "Authorization: '[[${otlpAuthHeader}]]'":
-            // refer to the first header value, as before.
-            LOGGER.log(Level.WARNING, "The custom OTEL config template uses the deprecated otlpAuthHeader variable; "
-                    + "use otlpHeadersYaml or otlpHeaders instead");
+            // refer to the first header value, as before. Warn once per template, not on every build.
+            if (!template.equals(WARNED_TEMPLATE.getAndSet(template))) {
+                LOGGER.log(
+                        Level.WARNING,
+                        "The custom OTEL config template uses the deprecated otlpAuthHeader variable; "
+                                + "use otlpHeadersYaml or otlpHeaders instead (logged once per template)");
+            }
             context.setVariable("otlpAuthHeaderBefore", "");
             context.setVariable("otlpAuthHeader", otlpHeaders.values().stream().<Object>map(reference -> reference).findFirst().orElse(""));
         } else {

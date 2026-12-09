@@ -8,11 +8,14 @@ import hudson.model.TaskListener;
 import io.jenkins.plugins.onmonit.testing.FastScrapeTemplate;
 import io.jenkins.plugins.onmonit.testing.RenderedConfig;
 import java.util.Map;
+import java.util.UUID;
+import java.util.logging.Level;
 import org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition;
 import org.jenkinsci.plugins.workflow.job.WorkflowJob;
 import org.jenkinsci.plugins.workflow.job.WorkflowRun;
 import org.junit.jupiter.api.Test;
 import org.jvnet.hudson.test.JenkinsRule;
+import org.jvnet.hudson.test.LogRecorder;
 import org.jvnet.hudson.test.MockFolder;
 import org.jvnet.hudson.test.junit.jupiter.WithJenkins;
 
@@ -76,8 +79,8 @@ class ONTemplatingTest {
         assertThat(cfg.resourceAttribute("cicd.controller.url"))
                 .isEqualTo(j.getURL().toString());
         assertThat(cfg.scrapeTarget()).isEqualTo("localhost:9100");
-        assertThat(cfg.exporterNames()).contains("otlp", "debug");
-        assertThat(cfg.pipelineExporters()).containsExactly("otlp", "debug");
+        assertThat(cfg.exporterNames()).containsExactly("otlp");
+        assertThat(cfg.pipelineExporters()).containsExactly("otlp");
     }
 
     @Test
@@ -174,6 +177,29 @@ class ONTemplatingTest {
                 .isEqualTo(Map.of("Authorization", "${env:ONMONIT_OTLP_HEADER_1}"));
     }
 
+    /**
+     * The controller-log warning about the deprecated otlpAuthHeader is logged once for a template, not on every build,
+     * and again once the template changes.
+     */
+    @Test
+    void deprecatedAuthHeaderWarningIsLoggedOncePerTemplate(JenkinsRule j) throws Exception {
+        // A template of its own: the warning is remembered for the JVM, which other tests share.
+        String standalone =
+                "headers:\n      Authorization: '[[${otlpAuthHeader}]]'\n      X-Test: '" + UUID.randomUUID() + "'";
+        FastScrapeTemplate.apply(FastScrapeTemplate.builtIn().replace("[(${otlpHeadersYaml})]", standalone));
+        WorkflowRun run = runJob(j, j.jenkins, "p");
+        try (LogRecorder logs = new LogRecorder().record(ONTemplating.class, Level.WARNING).capture(10)) {
+            render(run, env(run, ENDPOINT, "Authorization=Bearer a", null));
+            render(run, env(run, ENDPOINT, "Authorization=Bearer b", null));
+            assertThat(logs.getMessages()).filteredOn(m -> m.contains("deprecated otlpAuthHeader")).hasSize(1);
+
+            FastScrapeTemplate.apply(FastScrapeTemplate.builtIn()
+                    .replace("[(${otlpHeadersYaml})]", standalone.replace("X-Test", "X-Other")));
+            render(run, env(run, ENDPOINT, "Authorization=Bearer c", null));
+            assertThat(logs.getMessages()).filteredOn(m -> m.contains("deprecated otlpAuthHeader")).hasSize(2);
+        }
+    }
+
     @Test
     void jobNameWithQuotesKeepsYamlValid(JenkinsRule j) throws Exception {
         // Windows forbids '"' in file names, so the job itself can't carry it; the template reads JOB_NAME from env.
@@ -229,12 +255,29 @@ class ONTemplatingTest {
                 .isEqualTo(name);
     }
 
+    /** The debug exporter prints every data point, so only the step's debug option adds it. */
+    @Test
+    void debugExporterIsOnlyAddedForDebug(JenkinsRule j) throws Exception {
+        WorkflowRun run = runJob(j, j.jenkins, "p");
+        EnvVars env = env(run, ENDPOINT, null, null);
+        ONTemplating t = new ONTemplating();
+        OtlpExporterSettings otlp = OtlpExporterSettings.resolve(env);
+
+        RenderedConfig without = RenderedConfig.parse(t.renderTemplate(t.getJobContext(run, env, 9100, otlp, false)));
+        assertThat(without.exporterNames()).doesNotContain("debug");
+        assertThat(without.pipelineExporters()).containsExactly("otlp");
+
+        RenderedConfig with = RenderedConfig.parse(t.renderTemplate(t.getJobContext(run, env, 9100, otlp, true)));
+        assertThat(with.exporterNames()).contains("otlp", "debug");
+        assertThat(with.pipelineExporters()).containsExactly("otlp", "debug");
+    }
+
     @Test
     void grpcHttpEndpointIsInsecure(JenkinsRule j) throws Exception {
         RenderedConfig cfg = renderWithEnv(j, "OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4317");
         assertThat(cfg.otlpExporterName()).isEqualTo("otlp");
         assertThat(cfg.otlpExporter()).containsEntry("tls", Map.of("insecure", true));
-        assertThat(cfg.pipelineExporters()).containsExactly("otlp", "debug");
+        assertThat(cfg.pipelineExporters()).containsExactly("otlp");
     }
 
     @Test
@@ -251,7 +294,7 @@ class ONTemplatingTest {
         assertThat(cfg.exporterNames()).doesNotContain("otlp");
         assertThat(cfg.otlpEndpoint()).isEqualTo("http://c:4318");
         assertThat(cfg.otlpExporter()).doesNotContainKeys("tls", "encoding");
-        assertThat(cfg.pipelineExporters()).containsExactly("otlphttp", "debug");
+        assertThat(cfg.pipelineExporters()).containsExactly("otlphttp");
     }
 
     @Test

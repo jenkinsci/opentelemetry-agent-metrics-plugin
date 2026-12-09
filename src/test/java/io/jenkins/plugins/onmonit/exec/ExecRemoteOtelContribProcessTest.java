@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import hudson.AbortException;
 import hudson.FilePath;
 import hudson.Launcher;
+import hudson.Proc;
 import hudson.model.TaskListener;
 import hudson.util.ArgumentListBuilder;
 import hudson.util.StreamTaskListener;
@@ -17,6 +18,8 @@ import io.jenkins.plugins.onmonit.util.ComputerInfo;
 import io.jenkins.plugins.onmonit.util.RemoteComputerInfoRetriever;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -72,8 +75,80 @@ class ExecRemoteOtelContribProcessTest {
         assertThatThrownBy(() -> oc.start(listener, "receivers: {}\n"))
                 .isInstanceOf(AbortException.class)
                 .hasMessage("Failed to start otelcol-contrib");
-        assertThat(log()).contains("Failed to start otelcol-contrib: ");
+        // Its output is complete: the process has exited, but its output may still be on its way.
+        assertThat(log())
+                .contains("Failed to start otelcol-contrib: ")
+                .contains("stand-in failing: " + fail + " exists");
         oc.stop(listener);
+    }
+
+    /**
+     * The collector keeps printing after it is ready (its debug exporter prints every scrape). None of that is kept:
+     * the controller would otherwise hold it until the collector stops.
+     */
+    @Test
+    void outputAfterTheReadyLineIsNotKept() throws Exception {
+        ExecRemoteOtelContribProcess oc = process(StandIn.CHATTER_LINES_ARG + 3000);
+        try {
+            oc.start(listener, "receivers: {}\n");
+            Path done = markerDir.resolve(StandIn.CHATTER_DONE_FILE);
+            Awaitility.await().atMost(Duration.ofSeconds(60)).until(() -> Files.exists(done));
+            // three million characters were printed after the ready line
+            assertThat(oc.retainedOutputSize()).isLessThan(64 * 1024);
+        } finally {
+            oc.stop(listener);
+        }
+    }
+
+    /**
+     * The output of a collector that has exited is read only once it is complete: on an agent, the process can report
+     * that it has ended while its last output is still on its way to the controller, and only {@code join()} waits for
+     * it. The fake process here writes its output only when joined.
+     */
+    @Test
+    void outputOfExitedCollectorIsReadAfterJoin() throws Exception {
+        Launcher lateOutput = new Launcher.DecoratedLauncher(new Launcher.LocalLauncher(listener)) {
+            @Override
+            public Proc launch(ProcStarter starter) {
+                OutputStream out = starter.stdout();
+                return new Proc() {
+                    @Override
+                    public boolean isAlive() {
+                        return false;
+                    }
+
+                    @Override
+                    public void kill() {}
+
+                    @Override
+                    public int join() throws IOException {
+                        out.write("Error: invalid configuration\n".getBytes(StandardCharsets.UTF_8));
+                        out.flush();
+                        return 1;
+                    }
+
+                    @Override
+                    public InputStream getStdout() {
+                        return null;
+                    }
+
+                    @Override
+                    public InputStream getStderr() {
+                        return null;
+                    }
+
+                    @Override
+                    public OutputStream getStdin() {
+                        return null;
+                    }
+                };
+            }
+        };
+        ExecRemoteOtelContribProcess oc = process("test-cookie-" + System.nanoTime(), "", lateOutput);
+        assertThatThrownBy(() -> oc.start(listener, "receivers: {}\n"))
+                .isInstanceOf(AbortException.class)
+                .hasMessage("Failed to start otelcol-contrib");
+        assertThat(log()).contains("Failed to start otelcol-contrib: Error: invalid configuration");
     }
 
     /**
@@ -210,8 +285,11 @@ class ExecRemoteOtelContribProcessTest {
     }
 
     private ExecRemoteOtelContribProcess process(String cookie, String option) throws Exception {
+        return process(cookie, option, new Launcher.LocalLauncher(listener));
+    }
+
+    private ExecRemoteOtelContribProcess process(String cookie, String option, Launcher launcher) throws Exception {
         Path executable = bin.resolve(WINDOWS ? "otelcol-contrib.exe" : "otelcol-contrib");
-        Launcher launcher = new Launcher.LocalLauncher(listener);
         return new ExecRemoteOtelContribProcess(
                 () -> launcher,
                 listener,
