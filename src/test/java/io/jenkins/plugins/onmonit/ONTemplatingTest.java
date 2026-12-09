@@ -124,34 +124,34 @@ class ONTemplatingTest {
     void simpleAuthorizationHeader(JenkinsRule j) throws Exception {
         assertThat(renderTopLevel(j, ENDPOINT, "Authorization=Bearer test-token", null)
                         .otlpHeaders())
-                .isEqualTo(Map.of("Authorization", "Bearer test-token"));
+                .isEqualTo(Map.of("Authorization", "${env:ONMONIT_OTLP_HEADER_1}"));
     }
 
     @Test
     void customHeaderKey(JenkinsRule j) throws Exception {
         assertThat(renderTopLevel(j, ENDPOINT, "X-Api-Key=abc", null).otlpHeaders())
-                .isEqualTo(Map.of("X-Api-Key", "abc"));
+                .isEqualTo(Map.of("X-Api-Key", "${env:ONMONIT_OTLP_HEADER_1}"));
     }
 
     @Test
     void multipleHeaders(JenkinsRule j) throws Exception {
         assertThat(renderTopLevel(j, ENDPOINT, "a=b,Authorization=Bearer x", null)
                         .otlpHeaders())
-                .isEqualTo(Map.of("a", "b", "Authorization", "Bearer x"));
+                .isEqualTo(Map.of("a", "${env:ONMONIT_OTLP_HEADER_1}", "Authorization", "${env:ONMONIT_OTLP_HEADER_2}"));
     }
 
     @Test
     void urlEncodedHeaderValue(JenkinsRule j) throws Exception {
         assertThat(renderTopLevel(j, ENDPOINT, "Authorization=Basic%20abc", null)
                         .otlpHeaders())
-                .isEqualTo(Map.of("Authorization", "Basic abc"));
+                .isEqualTo(Map.of("Authorization", "${env:ONMONIT_OTLP_HEADER_1}"));
     }
 
     @Test
     void headerValueWithQuote(JenkinsRule j) throws Exception {
         assertThat(renderTopLevel(j, ENDPOINT, "Authorization=it's \"x\" & y", null)
                         .otlpHeaders())
-                .isEqualTo(Map.of("Authorization", "it's \"x\" & y"));
+                .isEqualTo(Map.of("Authorization", "${env:ONMONIT_OTLP_HEADER_1}"));
     }
 
     /** A custom template copied from the old default, using the deprecated otlpAuthHeader* variables. */
@@ -162,19 +162,19 @@ class ONTemplatingTest {
         assertThat(template).contains(legacyLine);
         FastScrapeTemplate.apply(template);
         assertThat(renderTopLevel(j, ENDPOINT, "a=b,X-Api-Key=abc", null).otlpHeaders())
-                .isEqualTo(Map.of("a", "b", "X-Api-Key", "abc"));
+                .isEqualTo(Map.of("a", "${env:ONMONIT_OTLP_HEADER_1}", "X-Api-Key", "${env:ONMONIT_OTLP_HEADER_2}"));
     }
 
     /** A custom template that uses the deprecated otlpAuthHeader on its own still gets the header value. */
     @Test
-    void legacyStandaloneAuthHeaderVariableKeepsValue(JenkinsRule j) throws Exception {
+    void legacyStandaloneAuthHeaderVariableReferencesFirstHeader(JenkinsRule j) throws Exception {
         String standalone = "headers:\n      Authorization: '[[${otlpAuthHeader}]]'";
         String template = FastScrapeTemplate.builtIn().replace("[(${otlpHeadersYaml})]", standalone);
         assertThat(template).contains(standalone);
         FastScrapeTemplate.apply(template);
         assertThat(renderTopLevel(j, ENDPOINT, "Authorization=Bearer test-token", null)
                         .otlpHeaders())
-                .isEqualTo(Map.of("Authorization", "Bearer test-token"));
+                .isEqualTo(Map.of("Authorization", "${env:ONMONIT_OTLP_HEADER_1}"));
     }
 
     /**
@@ -213,11 +213,31 @@ class ONTemplatingTest {
     }
 
     @Test
-    void headerValueDollarIsEscapedForCollectorExpansion(JenkinsRule j) throws Exception {
-        // otelcol expands ${env:...} in its config and reads $$ as a literal $, so every $ must be doubled.
-        assertThat(renderTopLevel(j, ENDPOINT, "Authorization=a$b${env:HOME}", null)
-                        .otlpHeaders())
-                .isEqualTo(Map.of("Authorization", "a$$b$${env:HOME}"));
+    void customTemplateCanQuoteHeaderReferences(JenkinsRule j) throws Exception {
+        String headers = """
+                headers:
+                      Authorization: [(${yaml.quote(otlpHeaders['Authorization'])})]""";
+        String template = FastScrapeTemplate.builtIn().replace("[(${otlpHeadersYaml})]", headers);
+        FastScrapeTemplate.apply(template);
+        assertThat(renderTopLevel(j, ENDPOINT, "Authorization=a$b${env:HOME}", null).otlpHeaders())
+                .isEqualTo(Map.of("Authorization", "${env:ONMONIT_OTLP_HEADER_1}"));
+    }
+
+    @Test
+    void rawOtlpHeadersAreNotExposedThroughTemplateEnvironment(JenkinsRule j) throws Exception {
+        String template = """
+                metrics: [(${yaml.quote(env.get('OTEL_EXPORTER_OTLP_METRICS_HEADERS'))})]
+                general: [(${yaml.quote(env.get('OTEL_EXPORTER_OTLP_HEADERS'))})]
+                job: [(${yaml.quote(env.JOB_NAME)})]
+                """;
+        ONMonitConfig.get().setOtelConfigTemplate(template);
+        WorkflowRun run = runJob(j, j.jenkins, "p");
+        EnvVars env = env(run, ENDPOINT, "Authorization=dummy-general", null);
+        env.put("OTEL_EXPORTER_OTLP_METRICS_HEADERS", "X-Key=dummy-metrics");
+        ONTemplating t = new ONTemplating();
+        assertThat(t.renderTemplate(t.getJobContext(run, env, 9100)))
+                .contains("metrics: \"\"", "general: \"\"", "job: \"p\"")
+                .doesNotContain("dummy-general", "dummy-metrics");
     }
 
     @Test
@@ -328,7 +348,7 @@ class ONTemplatingTest {
                 "a=1",
                 "OTEL_EXPORTER_OTLP_METRICS_HEADERS",
                 "c=3");
-        assertThat(cfg.otlpHeaders()).isEqualTo(Map.of("c", "3"));
+        assertThat(cfg.otlpHeaders()).isEqualTo(Map.of("c", "${env:ONMONIT_OTLP_HEADER_1}"));
     }
 
     @Test

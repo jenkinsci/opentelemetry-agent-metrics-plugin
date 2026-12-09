@@ -727,13 +727,14 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 		EnvVars environment = getEnvironment();
 		OtlpExporterSettings otlp = OtlpExporterSettings.resolve(environment);
 		printOtlpWarnings(listener, otlp);
-		String config = templating.renderTemplate(templating.getJobContext(build, environment, usedPort, otlp, debug));
+		OtlpHeaders.LaunchHeaders headers = new OtlpHeaders.LaunchHeaders(otlp.headers());
+		String config = templating.renderTemplate(templating.getJobContext(build, environment, usedPort, otlp, headers, debug));
 		if (debug) {
 			listener.getLogger().println("[on-monit] otel-collector config:\n" + config);
 		}
 		checkNotStopping();
 		try {
-			oc.start(listener, config);
+			oc.start(listener, config, headers.environment());
 		} finally {
 			register(oc);
 		}
@@ -926,7 +927,7 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 			failure = addFailure(failure, e);
 		}
 		if (byCookie) {
-			// Even if the kill failed: the config holds the OTLP headers.
+			// Delete the config even if killing the process failed.
 			try {
 				deleteConfigByCookie(tmpDir);
 			} catch (Exception e) {
@@ -949,7 +950,7 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 
 	/**
 	 * Deletes the config of a collector killed through its cookie. Its process field is gone, and with it the config's
-	 * name, so this uses the name the cookie gives. The config holds the OTLP headers, usually an Authorization token.
+	 * name, so this uses the name the cookie gives.
 	 *
 	 * <p>Only the directory lookup is allowed to fail: it does when the agent is offline, and a build that only lost
 	 * metrics must not fail at the end for that. The kills before it need no more than a launcher, which is then one

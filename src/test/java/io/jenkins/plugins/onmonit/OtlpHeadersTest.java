@@ -51,8 +51,18 @@ class OtlpHeadersTest {
     @Test
     void percentDecodesValue() {
         assertThat(parse("Authorization=Basic%20abc")).containsExactly(entry("Authorization", "Basic abc"));
-        assertThat(parse("k=caf%C3%A9")).containsExactly(entry("k", "café"));
         assertThat(parse("k=a%2Cb%3Dc")).containsExactly(entry("k", "a,b=c"));
+    }
+
+    @Test
+    void nonAsciiValuesWarnWithoutPrintingTheValue() {
+        assertThat(parse("a=Zürich,k=caf%C3%A9"))
+                .containsExactly(entry("a", "Zürich"), entry("k", "café"));
+        assertThat(warnings).containsExactly(
+                HEADERS + " member #1 (header a) contains non-ASCII characters; use a UTF-8 locale on the agent "
+                        + "to pass them to the collector unchanged",
+                HEADERS + " member #2 (header k) contains non-ASCII characters; use a UTF-8 locale on the agent "
+                        + "to pass them to the collector unchanged");
     }
 
     @Test
@@ -64,7 +74,7 @@ class OtlpHeadersTest {
     /** Spaces inside a value, empty members (a trailing comma) and percent-encodings need no warning. */
     @Test
     void wellFormedMembersDoNotWarn() {
-        parse("Authorization=Bearer abc, a = b ,,k=caf%C3%A9,p=YWJj+ZA==,");
+        parse("Authorization=Bearer abc, a = b ,,k=caf%65,p=YWJj+ZA==,");
         assertThat(warnings).isEmpty();
     }
 
@@ -150,14 +160,20 @@ class OtlpHeadersTest {
     }
 
     @Test
-    void yamlBlockOneLinePerHeader() {
-        assertThat(OtlpHeaders.toYamlBlock(parse("a=b,X-Api-Key=abc")))
-                .isEqualTo("headers:\n      \"a\": \"b\"\n      \"X-Api-Key\": \"abc\"");
+    void yamlBlockAndLaunchEnvironmentAgreeInInputOrder() {
+        var launch = new OtlpHeaders.LaunchHeaders(parse("a=b,X-Api-Key=it's \"x\" & y $z"));
+        assertThat(OtlpHeaders.toYamlBlock(launch.references()))
+                .isEqualTo("headers:\n      \"a\": \"${env:ONMONIT_OTLP_HEADER_1}\"\n"
+                        + "      \"X-Api-Key\": \"${env:ONMONIT_OTLP_HEADER_2}\"");
+        assertThat(launch.environment()).containsExactly(
+                entry("ONMONIT_OTLP_HEADER_1", "b"), entry("ONMONIT_OTLP_HEADER_2", "it's \"x\" & y $z"));
     }
 
     @Test
-    void yamlSpecialCharactersAreEscaped() {
-        assertThat(OtlpHeaders.toYamlBlock(Map.of("k", "it's \"x\" & y: z \\ $v")))
-                .isEqualTo("headers:\n      \"k\": \"it's \\\"x\\\" & y: z \\\\ $$v\"");
+    void emptyHeaderUsesTheCollectorDefaultBecauseJenkinsUnsetsEmptyOverrides() {
+        var launch = new OtlpHeaders.LaunchHeaders(parse("a="));
+        assertThat(OtlpHeaders.toYamlBlock(launch.references()))
+                .isEqualTo("headers:\n      \"a\": \"${env:ONMONIT_OTLP_HEADER_1:-}\"");
+        assertThat(launch.environment()).containsExactly(entry("ONMONIT_OTLP_HEADER_1", ""));
     }
 }

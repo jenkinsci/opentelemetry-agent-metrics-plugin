@@ -12,9 +12,15 @@ public final class YamlQuoting {
     /**
      * Returns {@code value} as a single-line, double-quoted YAML scalar. {@code null} becomes {@code ""}. Every
      * {@code $} is doubled, because the collector expands {@code ${...}} references in its config and reads
-     * {@code $$} as a literal {@code $}.
+     * {@code $$} as a literal {@code $}. An {@code otlpHeaders} reference passed as the whole value keeps its
+     * dollar sign so the collector can expand it. Concatenating a reference before calling this method turns it
+     * into an ordinary string, so its dollar sign is then doubled.
      */
     public String quote(Object value) {
+        if (value instanceof OtlpHeaders.Reference reference) {
+            // These plugin-generated references must be expanded by the collector, unlike ordinary YAML strings.
+            return '"' + reference.toString() + '"';
+        }
         String s = value == null ? "" : value.toString();
         StringBuilder sb = new StringBuilder(s.length() + 2).append('"');
         for (int i = 0; i < s.length(); i++) {

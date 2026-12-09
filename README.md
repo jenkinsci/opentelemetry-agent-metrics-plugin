@@ -103,6 +103,10 @@ For example: `OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20abc,X-Tenant=t1`
 A malformed member of this list, such as one without `key=` or whose key is not a valid header name, is ignored with a warning in the build log.
 The warning gives the member's position, and its key if that is a valid header name, but never its value.
 
+onMonit passes header values to the collector in its process environment; the generated YAML and its debug printout contain only references.
+Use ASCII header values where possible. Non-ASCII values can be changed by the agent's native encoding; run the agent with a UTF-8 locale to preserve them.
+If a custom collector template reads the raw header variables through its build-environment map, switch it to the supplied `otlpHeadersYaml` block or `otlpHeaders` references. These variables are described in the help for the template setting.
+
 **Upgrading from 2.0.x:** onMonit 2.0.x sent this variable as a single `Authorization` header, whatever its key: the text after the first `=`, or the whole value if it had none.
 A value without key, such as `OTEL_EXPORTER_OTLP_HEADERS=Bearer abc`, is now ignored; write it as `OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer abc` (the space can stay as is).
 2.0.x also sent the value unchanged, so a `%` or `,` in it now has to be percent-encoded (`%25`, `%2C`).

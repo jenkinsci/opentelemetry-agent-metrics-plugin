@@ -236,12 +236,29 @@ class ONMonitoringStepTest {
     }
 
     @Test
-    void authHeaderReachesRenderedConfig(JenkinsRule j) throws Exception {
+    void onlyAuthHeaderReferenceReachesRenderedConfigAndDebugLog(JenkinsRule j) throws Exception {
         agent(j);
         globalEnv(j, "OTEL_EXPORTER_OTLP_HEADERS", "Authorization=Bearer test-token");
-        WorkflowJob job = job(j, "p", onNode("echo 'x'"));
-        j.buildAndAssertSuccess(job);
-        assertThat(config(otelcol()).otlpHeaders()).isEqualTo(Map.of("Authorization", "Bearer test-token"));
+        WorkflowRun run = j.buildAndAssertSuccess(job(j, "p", onNode("(debug: true)", "echo 'x'")));
+        assertThat(config(otelcol()).otlpHeaders())
+                .isEqualTo(Map.of("Authorization", "${env:ONMONIT_OTLP_HEADER_1}"));
+        j.assertLogContains("${env:ONMONIT_OTLP_HEADER_1}", run);
+        j.assertLogNotContains("Bearer test-token", run);
+    }
+
+    @Test
+    void multipleHeadersReachCollectorWithLiteralDollarsEscaped(JenkinsRule j) throws Exception {
+        agent(j);
+        globalEnv(j, "OTEL_EXPORTER_OTLP_HEADERS", "a=b,Authorization=Bearer a$b${env:HOME}");
+        String first = "ONMONIT_OTLP_HEADER_1";
+        String second = "ONMONIT_OTLP_HEADER_2";
+        j.buildAndAssertSuccess(job(j, "p", onNode(
+                "(ocAdditionalOptions: '" + StandIn.OBSERVE_ENV_ARG + first + " "
+                        + StandIn.OBSERVE_ENV_ARG + second + "')", "echo 'x'")));
+        var observed = otelcol().observedEnvironment(markerDir);
+        assertThat(observed.stringPropertyNames()).containsExactlyInAnyOrder(first, second);
+        assertThat(observed.getProperty(first)).isEqualTo("b");
+        assertThat(observed.getProperty(second)).isEqualTo("Bearer a$$b$${env:HOME}");
     }
 
     @Test
@@ -255,7 +272,7 @@ class ONMonitoringStepTest {
         j.buildAndAssertSuccess(job);
         RenderedConfig cfg = config(otelcol());
         assertThat(cfg.otlpEndpoint()).isEqualTo("http://localhost:4317");
-        assertThat(cfg.otlpHeaders()).isEqualTo(Map.of("Authorization", "Bearer test-token"));
+        assertThat(cfg.otlpHeaders()).isEqualTo(Map.of("Authorization", "${env:ONMONIT_OTLP_HEADER_1}"));
     }
 
     @Test
@@ -270,7 +287,7 @@ class ONMonitoringStepTest {
         j.buildAndAssertSuccess(job(j, "p", onNode("echo 'x'")));
         RenderedConfig cfg = config(otelcol());
         assertThat(cfg.otlpEndpoint()).isEqualTo("http://localhost:4317");
-        assertThat(cfg.otlpHeaders()).isEqualTo(Map.of("Authorization", "Bearer test-token"));
+        assertThat(cfg.otlpHeaders()).isEqualTo(Map.of("Authorization", "${env:ONMONIT_OTLP_HEADER_1}"));
     }
 
     @Test
@@ -300,7 +317,7 @@ class ONMonitoringStepTest {
         j.buildAndAssertSuccess(job);
         RenderedConfig cfg = config(otelcol());
         assertThat(cfg.otlpEndpoint()).isEqualTo("http://localhost:4317");
-        assertThat(cfg.otlpHeaders()).isEqualTo(Map.of("Authorization", "Bearer test-token"));
+        assertThat(cfg.otlpHeaders()).isEqualTo(Map.of("Authorization", "${env:ONMONIT_OTLP_HEADER_1}"));
     }
 
     @Test
