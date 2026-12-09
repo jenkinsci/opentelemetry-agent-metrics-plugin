@@ -12,7 +12,9 @@ public final class YamlQuoting {
     /**
      * Returns {@code value} as a single-line, double-quoted YAML scalar. {@code null} becomes {@code ""}. Every
      * {@code $} is doubled, because the collector expands {@code ${...}} references in its config and reads
-     * {@code $$} as a literal {@code $}.
+     * {@code $$} as a literal {@code $}. An {@code otlpHeaders} reference passed as the whole value keeps its
+     * dollar sign so the collector can expand it. Concatenating a reference before calling this method turns it
+     * into an ordinary string, so its dollar sign is then doubled.
      */
     public String quote(Object value) {
         if (value instanceof OtlpHeaders.Reference reference) {

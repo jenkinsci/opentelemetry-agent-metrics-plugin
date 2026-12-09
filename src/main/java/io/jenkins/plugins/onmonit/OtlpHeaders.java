@@ -73,6 +73,10 @@ final class OtlpHeaders {
             if (decoded == null) {
                 warnings.add(name + " has an invalid percent-encoding; using its value as is (write a literal % as %25)");
             }
+            if (value.chars().anyMatch(c -> c > 0x7f)) {
+                warnings.add(name + " contains non-ASCII characters; use a UTF-8 locale on the agent "
+                        + "to pass them to the collector unchanged");
+            }
             headers.put(key, value);
         }
         return headers;
