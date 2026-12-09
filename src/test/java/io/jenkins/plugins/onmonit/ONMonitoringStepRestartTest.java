@@ -523,8 +523,7 @@ class ONMonitoringStepRestartTest {
                 .filter(m -> m.role() == StandIn.Role.OTELCOL)
                 .findFirst()
                 .orElseThrow();
-        Path observed = markerDir.resolve(collector.role().name() + "-" + collector.pid() + ".observed-env");
-        assertThat(Files.readString(observed)).isEqualTo(RESTART_TEST_HEADER);
+        assertThat(collector.observedEnvironment(markerDir).getProperty(HEADER_ENV)).isEqualTo(RESTART_TEST_HEADER);
         assertThat(Files.readString(collector.configCopy()))
                 .contains("${env:" + HEADER_ENV + "}")
                 .doesNotContain(RESTART_TEST_HEADER);
