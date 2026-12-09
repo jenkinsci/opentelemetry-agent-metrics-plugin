@@ -104,6 +104,7 @@ A malformed member of this list, such as one without `key=` or whose key is not 
 The warning gives the member's position, and its key if that is a valid header name, but never its value.
 
 onMonit passes header values to the collector in its process environment; the generated YAML and its debug printout contain only references.
+Use ASCII header values where possible. Non-ASCII values can be changed by the agent's native encoding; run the agent with a UTF-8 locale to preserve them.
 If a custom collector template reads the raw header variables through its build-environment map, switch it to the supplied `otlpHeadersYaml` block or `otlpHeaders` references. These variables are described in the help for the template setting.
 
 **Upgrading from 2.0.x:** onMonit 2.0.x sent this variable as a single `Authorization` header, whatever its key: the text after the first `=`, or the whole value if it had none.
