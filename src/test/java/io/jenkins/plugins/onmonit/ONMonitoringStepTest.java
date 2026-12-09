@@ -247,6 +247,21 @@ class ONMonitoringStepTest {
     }
 
     @Test
+    void multipleHeadersReachCollectorWithLiteralDollarsEscaped(JenkinsRule j) throws Exception {
+        agent(j);
+        globalEnv(j, "OTEL_EXPORTER_OTLP_HEADERS", "a=b,Authorization=Bearer a$b${env:HOME}");
+        String first = "ONMONIT_OTLP_HEADER_1";
+        String second = "ONMONIT_OTLP_HEADER_2";
+        j.buildAndAssertSuccess(job(j, "p", onNode(
+                "(ocAdditionalOptions: '" + StandIn.OBSERVE_ENV_ARG + first + " "
+                        + StandIn.OBSERVE_ENV_ARG + second + "')", "echo 'x'")));
+        var observed = otelcol().observedEnvironment(markerDir);
+        assertThat(observed.stringPropertyNames()).containsExactlyInAnyOrder(first, second);
+        assertThat(observed.getProperty(first)).isEqualTo("b");
+        assertThat(observed.getProperty(second)).isEqualTo("Bearer a$$b$${env:HOME}");
+    }
+
+    @Test
     void withEnvEndpointAndHeadersReachRenderedConfig(JenkinsRule j) throws Exception {
         TestAgents.agent(j, "t", StandIns.create(tmp.resolve("bin")), markerDir);
         WorkflowJob job = job(
