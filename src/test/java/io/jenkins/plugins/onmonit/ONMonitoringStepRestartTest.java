@@ -10,9 +10,12 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import hudson.ExtensionList;
 import hudson.FilePath;
 import hudson.Launcher;
+import hudson.LauncherDecorator;
+import hudson.Proc;
 import hudson.model.Computer;
 import hudson.model.Node;
 import hudson.model.Result;
+import hudson.model.Slave;
 import hudson.model.TaskListener;
 import hudson.remoting.Channel;
 import hudson.slaves.ComputerListener;
@@ -63,8 +66,8 @@ import org.jvnet.hudson.test.junit.jupiter.JenkinsSessionExtension;
  * on inbound agents in production. The {@code TestAgents} agents would not do: their launcher kills the agent's whole
  * process tree when the controller shuts down, so checks for leftover processes would pass whatever the plugin does.
  *
- * <p>The inbound agent inherits the test JVM's environment, so the stand-ins are uploaded from the controller (see
- * {@link StandIns#writeResourceRoot}) and are told their marker directory through the step's options.
+ * <p>The inbound agent inherits the test JVM's environment. A test launcher resolves the stand-in command names
+ * on the agent without involving the binary cache; the step still launches and stops real fixture processes.
  */
 @ExtendWith(DefaultPortLock.class)
 class ONMonitoringStepRestartTest {
@@ -441,19 +444,45 @@ class ONMonitoringStepRestartTest {
         assertThat(endOfTest.get(ChannelShutdownListener.class)).isNull();
     }
 
-    /** Creates the inbound agent with label {@code t}, and the stand-ins it gets uploaded. */
+    /** Creates the inbound agent with label {@code t} and installs its local stand-ins. */
     private void agentAndStandIns(JenkinsRule j) throws Exception {
         // Otherwise the agent JVM restarts itself when it reconnects, as it does by default where it can.
         ExtensionList.lookup(SlaveRestarter.class).clear();
         keepChannelsOpenOnShutdown();
         globalEnv(j, "OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4317");
-        StandIns.writeResourceRoot(TestAgents.jenkinsHomeEnv());
-        inboundAgents.createAgent(
+        Slave agent = inboundAgents.createAgent(
                 j,
                 InboundAgentExtension.Options.newBuilder()
                         .name(AGENT)
                         .label("t")
                         .build());
+        StandIns.create(Path.of(agent.getRemoteFS()).resolve("stand-ins"));
+    }
+
+    @TestExtension
+    public static final class StandInLauncher extends LauncherDecorator {
+        private static final Set<String> COMMANDS =
+                Set.of("node_exporter", "windows_exporter.exe", "otelcol-contrib", "otelcol-contrib.exe");
+
+        @Override
+        public Launcher decorate(Launcher launcher, Node node) {
+            if (!(node instanceof Slave agent) || !AGENT.equals(node.getNodeName())) {
+                return launcher;
+            }
+            Path directory = Path.of(agent.getRemoteFS()).resolve("stand-ins");
+            return new Launcher.DecoratedLauncher(launcher) {
+                @Override
+                public Proc launch(ProcStarter starter) throws IOException {
+                    List<String> args = starter.cmds();
+                    if (!args.isEmpty() && COMMANDS.contains(args.get(0))) {
+                        var resolved = new ArrayList<>(args);
+                        resolved.set(0, directory.resolve(args.get(0)).toString());
+                        starter.cmds(resolved);
+                    }
+                    return super.launch(starter);
+                }
+            };
+        }
     }
 
     private WorkflowJob job(JenkinsRule j, String script) throws Exception {
