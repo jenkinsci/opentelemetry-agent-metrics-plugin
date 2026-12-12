@@ -30,8 +30,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * {@code <agent root>/caches/opentelemetry-agent-metrics/<key>/<filename>}, so that they are transferred only once
  * per agent instead of once per build.
  * <p>
- * A file is cached only once it was completely written and passed a {@link Check} (the plugin runs it with
- * {@code --version}): it is written to a uniquely named temporary file next to its final place, checked there, and
+ * A file is cached only once it was completely written and passed a {@link Check} (a pinned SHA-256 comparison): it is written to a uniquely named temporary file next to its final place, checked there, and
  * then moved into place. So a download that is not a working executable, such as an HTML page that
  * a proxy answered with, is never cached. As a file cached by an earlier version was not checked, and a file can be
  * damaged later, a cached file is checked again before each use, and replaced if it fails. Cached files are never
@@ -59,14 +58,13 @@ public final class BinaryCache {
 		FilePath create() throws IOException, InterruptedException;
 	}
 
-	/** Checks that an executable works, see {@link #populate}. */
+	/** Checks an executable before it is used, see {@link #populate}. */
 	@FunctionalInterface
 	public interface Check {
 		/**
-		 * Checks {@code file}, for example by running it with {@code --version}. Any process it starts must have
-		 * exited when it returns, as the file may be moved right after.
+		 * Checks {@code file} without running it. The file may be moved immediately afterwards.
 		 *
-		 * @throws IOException if {@code file} does not work, with a message saying why
+		 * @throws IOException if {@code file} fails the check, with a message saying why
 		 */
 		void verify(FilePath file) throws IOException, InterruptedException;
 	}
@@ -147,28 +145,17 @@ public final class BinaryCache {
 		return root.child("caches").child("opentelemetry-agent-metrics");
 	}
 
-	/**
-	 * Returns {@code keyDir/filename} once it passed {@code check}. If it does not exist yet, or fails {@code check},
-	 * it is written with {@code writer} first: to a new uniquely named temporary file in {@code keyDir}, with the
-	 * {@code .exe} extension of {@code filename} if it has one, so that it can be run there (Windows runs only
-	 * {@code .exe} files), and then moved into place atomically. It is moved into place only once it passed
-	 * {@code check}, replacing a file that failed it; otherwise nothing is cached and the exception of {@code check} is
-	 * thrown. Safe against concurrent populates of the same file, also from different JVMs.
-	 * <p>
-	 * The temporary file is not put in a directory of its own, and its name is short: Windows cannot start an
-	 * executable whose path is {@value #WINDOWS_MAX_PATH} characters or longer ({@code CreateProcess} then fails as if
-	 * the file did not exist), and the agent root, the cache key and the file name already make a long path.
-	 *
-	 * @param listener for messages, such as when a cached file fails {@code check} and is replaced
-	 */
-	private static final int WINDOWS_MAX_PATH = 260;
-
 	/** Prefix of {@link #populate}'s temporary files; {@link File#createTempFile} adds a random number to it. */
 	static final String TMP_PREFIX = "new";
 
 	/** Suffix of {@link #populate}'s temporary files, before the {@code .exe} extension if there is one. */
 	static final String TMP_SUFFIX = ".tmp";
 
+	/**
+	 * Returns the cache entry after it passes the check. A fresh file is checked before it is
+	 * moved into place atomically. If the move retains an existing file, that file must pass
+	 * the check before it is returned.
+	 */
 	public static Result populate(FilePath keyDir, String filename, Writer writer, Check check, TaskListener listener)
 			throws IOException, InterruptedException {
 		FilePath target = keyDir.child(filename);
@@ -188,7 +175,10 @@ public final class BinaryCache {
 			writer.writeTo(tmp);
 			tmp.chmod(0755);
 			check.verify(tmp);
-			keyDir.act(new MoveIntoPlace(tmp.getName(), filename));
+			if (!keyDir.act(new MoveIntoPlace(tmp.getName(), filename))) {
+				check.verify(target);
+				return new Result(target, true);
+			}
 		} catch (IOException | InterruptedException | RuntimeException | Error e) {
 			failure = e;
 			throw e;
@@ -248,6 +238,32 @@ public final class BinaryCache {
 		if (known != null && known.size() == size && known.modified().equals(modified)) {
 			return known.sha256();
 		}
+		String sha = fileSha256(path);
+		UPLOAD_KEYS.put(path, new UploadKey(size, modified, sha));
+		return sha;
+	}
+
+	/** Validates bytes on the agent, returning only the digest over remoting. */
+	static Check matchingSha256(String expected, String name) {
+		return file -> {
+			String actual = file.act(new FileSha256());
+			if (!expected.equals(actual)) {
+				throw new IOException("SHA-256 mismatch for " + name + ": expected " + expected + ", got " + actual);
+			}
+		};
+	}
+
+	private static final class FileSha256 extends MasterToSlaveFileCallable<String> {
+		@Serial
+		private static final long serialVersionUID = 1L;
+
+		@Override
+		public String invoke(File file, VirtualChannel channel) throws IOException {
+			return fileSha256(file.toPath());
+		}
+	}
+
+	private static String fileSha256(Path path) throws IOException {
 		MessageDigest digest = sha256();
 		try (InputStream in = Files.newInputStream(path)) {
 			byte[] buffer = new byte[65536];
@@ -256,9 +272,7 @@ public final class BinaryCache {
 				digest.update(buffer, 0, read);
 			}
 		}
-		String sha = HexFormat.of().formatHex(digest.digest());
-		UPLOAD_KEYS.put(path, new UploadKey(size, modified, sha));
-		return sha;
+		return HexFormat.of().formatHex(digest.digest());
 	}
 
 	private static MessageDigest sha256() {
@@ -275,10 +289,10 @@ public final class BinaryCache {
 	/**
 	 * Atomically moves a completely written and checked temporary file to its final name, replacing a file already
 	 * there (a concurrent populate's, or one that failed the check). If that fails but the final file exists (Windows
-	 * refuses to replace a running executable), the existing file is used, and the temporary file is left for
+	 * refuses to replace a running executable), the existing file must be checked again, and the temporary file is left for
 	 * {@link #populate} to delete.
 	 */
-	private static final class MoveIntoPlace extends MasterToSlaveFileCallable<Void> {
+	private static final class MoveIntoPlace extends MasterToSlaveFileCallable<Boolean> {
 
 		@Serial
 		private static final long serialVersionUID = 1L;
@@ -293,17 +307,18 @@ public final class BinaryCache {
 		}
 
 		@Override
-		public Void invoke(File dir, VirtualChannel channel) throws IOException {
+		public Boolean invoke(File dir, VirtualChannel channel) throws IOException {
 			Path tmp = dir.toPath().resolve(tmpName);
 			Path target = dir.toPath().resolve(targetName);
 			try {
 				Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE);
+				return true;
 			} catch (IOException e) {
 				if (!Files.exists(target)) {
 					throw e;
 				}
+				return false;
 			}
-			return null;
 		}
 	}
 }
