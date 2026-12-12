@@ -182,15 +182,13 @@ first build on that agent instead of by every build. The build log shows either
   falls back to a per-build copy in the workspace `@tmp` directory, deleted at the end of the `onMonit` block.
 * **Keys:**
   * uploaded from the controller: the SHA-256 (hex) of the file under `$JENKINS_HOME/opentelemetry-agent-metrics/`.
-    Replacing a file there with a different one under the same name therefore uses a new cache entry.
+    Changing the file contents changes the cache key; a new cache entry still requires a matching release checksum.
   * downloaded: the SHA-256 (hex) of the full download URL (base URL + file name). Changing the base URL uses a new
-    cache entry; replacing the file served at the same URL does **not**, so clean the cache after doing that.
-* **Checks:** before caching an executable, the plugin runs it on the agent with `--version`, as it does for the
-  executables on the `PATH`. Only an executable that exits with status 0 and prints the version this plugin requires
-  is cached. Anything else, such as an HTML page that a proxy or mirror answered with, is not: the build log says what
-  `--version` printed (or why it could not run) and where the file came from (the download URL or the file on the
-  controller), and the plugin tries the next source, as when a download fails. A cached executable is checked the
-  same way before each use, and replaced if it fails, for example after it was damaged.
+    cache entry; the URL is not used to establish integrity.
+* **Checks:** before caching a file and on each cache hit, the plugin compares the executable's SHA-256 to the
+  pinned digest for that release and platform. The digest is independent of the configured source. If the check fails,
+  the file is not used and the plugin tries the next source. Cached binaries are not run with `--version` to validate
+  them; executables already on the agent's `PATH` are still checked separately.
 * **Concurrency:** a file is written to a uniquely named temporary file next to its final place, checked there, and
   atomically moved into place, so concurrent builds on the same agent are safe and a file under its final name is always
   complete.
