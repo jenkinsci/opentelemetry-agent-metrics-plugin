@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import hudson.FilePath;
 import hudson.model.TaskListener;
 import hudson.util.StreamTaskListener;
+import io.jenkins.plugins.onmonit.ResourceUtil;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -214,6 +215,61 @@ class BinaryCacheTest {
                 .hasMessage("does not work: <html> again");
         assertThat(tool).hasContent("<html>");
         assertThat(names(dir)).containsExactly("tool");
+    }
+
+    @Test
+    void checksumCheckRejectsDifferentBytesBeforeCaching() throws Exception {
+        FilePath dir = new FilePath(tmp.resolve("key").toFile());
+        var check = BinaryCache.matchingSha256(
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "fixture");
+        assertThatThrownBy(() -> BinaryCache.populate(dir, "fixture", content("abd"), check, TaskListener.NULL))
+                .isInstanceOf(IOException.class)
+                .hasMessageContaining("SHA-256 mismatch for fixture");
+        assertThat(names(tmp.resolve("key"))).isEmpty();
+
+        assertThat(BinaryCache.populate(dir, "fixture", content("abc"), check, TaskListener.NULL).hit())
+                .isFalse();
+        assertThat(BinaryCache.populate(dir, "fixture", f -> {
+                    throw new AssertionError("must not transfer on a valid hit");
+                }, check, TaskListener.NULL).hit())
+                .isTrue();
+    }
+
+    @Test
+    void rejectedDestinationIsNotReturnedWhenTheMoveCannotReplaceIt() throws Exception {
+        Path dir = Files.createDirectories(tmp.resolve("key"));
+        Path destination = Files.createDirectory(dir.resolve("fixture"));
+        Files.writeString(destination.resolve("keep"), "existing directory");
+        var checksum = BinaryCache.matchingSha256(
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "fixture");
+        BinaryCache.Check check = file -> {
+            if (file.isDirectory()) {
+                throw new IOException("not a regular file");
+            }
+            checksum.verify(file);
+        };
+
+        assertThatThrownBy(() -> BinaryCache.populate(
+                        new FilePath(dir.toFile()), "fixture", content("abc"), check, TaskListener.NULL))
+                .isInstanceOf(IOException.class)
+                .hasMessage("not a regular file");
+        assertThat(names(dir)).containsExactly("fixture");
+        assertThat(destination.resolve("keep")).hasContent("existing directory");
+    }
+
+    @Test
+    void allSupportedExecutableNamesHavePins() throws Exception {
+        for (String os : List.of("linux", "darwin", "win")) {
+            for (boolean amd64 : List.of(true, false)) {
+                assertThat(ReleaseChecks.forExecutable(ResourceUtil.getNodeExporterFilename(os, amd64)))
+                        .isNotNull();
+                assertThat(ReleaseChecks.forExecutable(ResourceUtil.getOtelFilename(os, amd64)))
+                        .isNotNull();
+            }
+        }
+        assertThatThrownBy(() -> ReleaseChecks.forExecutable("unknown"))
+                .isInstanceOf(IOException.class)
+                .hasMessageContaining("No pinned SHA-256");
     }
 
     @Test
