@@ -7,6 +7,7 @@ import io.jenkins.plugins.onmonit.LauncherProvider;
 import io.jenkins.plugins.onmonit.ResourceUtil;
 import io.jenkins.plugins.onmonit.util.BinaryCache;
 import io.jenkins.plugins.onmonit.util.ComputerInfo;
+import io.jenkins.plugins.onmonit.util.ReleaseChecks;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -21,14 +22,14 @@ public class ExecUploadedNodeExporterProcess extends ExecRemoteNodeExporterProce
 	@Override
 	protected ArgumentListBuilder getCmd() throws IOException, InterruptedException {
 		try {
+			String filename = ResourceUtil.getNodeExporterFilename(info.getOs(), info.isAmd64());
 			Path source = ResourceUtil.getNodeExporterPath(info.getOs(), info.isAmd64());
 			FilePath executableFile = BinaryCache.obtain(temp, listener, getExecutableName(), BinaryCache.uploadKey(source),
-					ResourceUtil.getNodeExporterFilename(info.getOs(), info.isAmd64()), this::createTempExecutableFile, target -> {
+					filename, this::createTempExecutableFile, target -> {
 						try (OutputStream w = target.write()) {
 							ResourceUtil.writeNodeExporter(w, info.getOs(), info.isAmd64());
 						}
-					}, new VersionCheck(launcherProvider, listener, getExecutableName() + " uploaded from " + source
-							+ " on the controller", ExecRemoteNodeExporterProcessFactory.requiredVersion(info)));
+					}, ReleaseChecks.forExecutable(filename));
 			return new ArgumentListBuilder(executableFile.getRemote());
 		} catch (InterruptedException e) {
 			listener.fatalError("InterruptedException while writing node_exporter executable %s", e);

@@ -9,6 +9,7 @@ import io.jenkins.plugins.onmonit.ONMonitConfig;
 import io.jenkins.plugins.onmonit.ResourceUtil;
 import io.jenkins.plugins.onmonit.util.BinaryCache;
 import io.jenkins.plugins.onmonit.util.ComputerInfo;
+import io.jenkins.plugins.onmonit.util.ReleaseChecks;
 
 import java.io.IOException;
 
@@ -29,8 +30,7 @@ public class ExecDownloadedNodeExporterProcess extends ExecRemoteNodeExporterPro
 			}
 			FilePath executableFile = BinaryCache.obtain(temp, listener, getExecutableName(), BinaryCache.sha256Hex(url),
 					filename, this::createTempExecutableFile, BinaryCache.download(channel, url),
-					new VersionCheck(launcherProvider, listener, getExecutableName() + " downloaded from " + url,
-							ExecRemoteNodeExporterProcessFactory.requiredVersion(info)));
+					ReleaseChecks.forExecutable(filename));
 			return new ArgumentListBuilder(executableFile.getRemote());
 		} catch (InterruptedException e) {
 			listener.fatalError("InterruptedException while writing node_exporter executable %s", e);
