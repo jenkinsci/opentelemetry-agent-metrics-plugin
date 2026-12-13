@@ -3,6 +3,7 @@ package io.jenkins.plugins.onmonit;
 import edu.umd.cs.findbugs.annotations.CheckForNull;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
+import hudson.AbortException;
 import hudson.EnvVars;
 import hudson.model.Computer;
 import hudson.model.TaskListener;
@@ -647,6 +648,11 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 		Run<?, ?> build = getBuild();
 		FilePath workspace = getWorkspace();
 		Launcher launcher = getLauncher();
+		if (launcher == null || workspace == null) {
+			throw new AbortException(
+					"onMonit must run inside a node block to start node_exporter and otelcol-contrib. "
+							+ "Use launchCollector: false to skip collector startup.");
+		}
 		ComputerInfo info = RemoteComputerInfoRetriever.getRemoteInfo(launcher);
 		Semaphore portSync = AvailablePortRetriever.getSyncOjbectForLauncher(launcher);
 		Map<String, Throwable> faults = new LinkedHashMap<>();
@@ -904,6 +910,9 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 	 */
 	private synchronized void stopProcesses(TaskListener listener, Launcher launcher, @CheckForNull TempDirLookup tmpDir)
 			throws Exception {
+		if (launcher == null) {
+			return;
+		}
 		Exception failure = null;
 		try {
 			if (nodeExporter != null) {

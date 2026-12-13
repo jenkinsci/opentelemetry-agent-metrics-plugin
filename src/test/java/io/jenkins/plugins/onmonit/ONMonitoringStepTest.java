@@ -206,6 +206,31 @@ class ONMonitoringStepTest {
         assertThat(run.getAction(MonitoringAction.class)).isNotNull();
     }
 
+
+    @Test
+    void launchCollectorOutsideNodeFailsWithClearMessage(JenkinsRule j) throws Exception {
+        WorkflowJob job = job(j, "p", "onMonit {\n    echo 'inside'\n}");
+
+        WorkflowRun run = j.buildAndAssertStatus(Result.FAILURE, job);
+
+        j.assertLogContains(
+                "onMonit must run inside a node block to start node_exporter and otelcol-contrib",
+                run);
+        j.assertLogNotContains("NullPointerException", run);
+    }
+
+    @Test
+    void launchCollectorFalseOutsideNodeWorks(JenkinsRule j) throws Exception {
+        WorkflowJob job = job(j, "p", "onMonit(launchCollector: false) {\n    echo 'inside'\n}");
+
+        WorkflowRun run = j.buildAndAssertSuccess(job);
+
+        j.assertLogContains(
+                "[on-monit] Skipping launch of node_exporter and otel-contrib processes.",
+                run);
+        assertThat(run.getAction(MonitoringAction.class)).isNotNull();
+    }
+
     @Test
     void renderedConfigMatchesBuild(JenkinsRule j) throws Exception {
         agent(j);
