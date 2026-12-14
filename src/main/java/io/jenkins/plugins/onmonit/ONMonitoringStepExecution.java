@@ -200,15 +200,22 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 		// may then end while the start-up is still under way. The step context can then no longer provide a launcher,
 		// without which whatever the start-up launched meanwhile would be left running, nor the workspace, from whose
 		// temporary directory a collector killed by its cookie has its config deleted.
-		Launcher launcher = null;
-		FilePath tmpDir = null;
-		try {
-			if (launchCollector) {
-				launcher = getLauncher();
-				tmpDir = fallbackTempDir();
-			}
-			initRemoteProcesses();
-			addActionOnce();
+        Launcher launcher = null;
+        FilePath tmpDir = null;
+
+        if (launchCollector) {
+            // Outside the try: nothing has been launched yet, so there is nothing to clean up if this fails.
+            launcher = getLauncher();
+            if (launcher == null) {
+                throw new AbortException("onMonit must run inside a node block to start node_exporter and "
+                        + "otelcol-contrib. Use launchCollector: false to skip collector startup.");
+            }
+            tmpDir = fallbackTempDir();
+        }
+
+        try {
+            initRemoteProcesses();
+			 addActionOnce();
 			// Check and start under the lock stop() sets the flag with, so a concurrent stop() either prevents the
 			// body from starting or comes after it. Starting the body only queues it on the CPS VM thread.
 			synchronized (flags) {
@@ -645,14 +652,9 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 		}
 
 		// TODO UI could be streamlined by unifying implementation (trying remote and fallback to upload)
-		Run<?, ?> build = getBuild();
-		FilePath workspace = getWorkspace();
-		Launcher launcher = getLauncher();
-		if (launcher == null || workspace == null) {
-			throw new AbortException(
-					"onMonit must run inside a node block to start node_exporter and otelcol-contrib. "
-							+ "Use launchCollector: false to skip collector startup.");
-		}
+        Run<?, ?> build = getBuild();
+        FilePath workspace = getWorkspace();
+        Launcher launcher = getLauncher();
 		ComputerInfo info = RemoteComputerInfoRetriever.getRemoteInfo(launcher);
 		Semaphore portSync = AvailablePortRetriever.getSyncOjbectForLauncher(launcher);
 		Map<String, Throwable> faults = new LinkedHashMap<>();
@@ -910,9 +912,6 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 	 */
 	private synchronized void stopProcesses(TaskListener listener, Launcher launcher, @CheckForNull TempDirLookup tmpDir)
 			throws Exception {
-		if (launcher == null) {
-			return;
-		}
 		Exception failure = null;
 		try {
 			if (nodeExporter != null) {
