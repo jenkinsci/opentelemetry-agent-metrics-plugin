@@ -210,13 +210,13 @@ class ONMonitoringStepTest {
     @Test
     void launchCollectorOutsideNodeFailsWithClearMessage(JenkinsRule j) throws Exception {
         WorkflowJob job = job(j, "p", "onMonit {\n    echo 'inside'\n}");
-
         WorkflowRun run = j.buildAndAssertStatus(Result.FAILURE, job);
 
         j.assertLogContains(
                 "onMonit must run inside a node block to start node_exporter and otelcol-contrib",
                 run);
         j.assertLogNotContains("NullPointerException", run);
+        j.assertLogNotContains(Messages.ONMonitoringStep_Stopped(), run);
     }
 
     @Test
