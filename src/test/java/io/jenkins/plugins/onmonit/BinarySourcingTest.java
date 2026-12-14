@@ -1,6 +1,5 @@
 package io.jenkins.plugins.onmonit;
 
-import static io.jenkins.plugins.onmonit.testing.JenkinsFixtures.globalEnv;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -11,16 +10,17 @@ import io.jenkins.plugins.onmonit.testing.DefaultPortLock;
 import io.jenkins.plugins.onmonit.testing.DownloadServer;
 import io.jenkins.plugins.onmonit.testing.Lifecycle;
 import io.jenkins.plugins.onmonit.testing.Marker;
-import io.jenkins.plugins.onmonit.testing.RealBinaries;
 import io.jenkins.plugins.onmonit.testing.StandIn;
 import io.jenkins.plugins.onmonit.testing.StandIns;
 import io.jenkins.plugins.onmonit.testing.TestAgents;
 import io.jenkins.plugins.onmonit.util.BinaryCache;
 import io.jenkins.plugins.onmonit.util.RemoteComputerInfoRetriever;
+import io.jenkins.plugins.onmonit.util.StandInPins;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
+import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.List;
@@ -31,7 +31,6 @@ import org.jenkinsci.plugins.workflow.job.WorkflowJob;
 import org.jenkinsci.plugins.workflow.job.WorkflowRun;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
@@ -48,19 +47,27 @@ class BinarySourcingTest {
     Path tmp;
 
     private Path markerDir;
+    private AutoCloseable standInPins;
 
     @BeforeEach
     void setUp() throws Exception {
         assumeTrue(StandIns.supported());
         markerDir = Files.createDirectories(tmp.resolve("markers"));
         TestAgents.deleteResourceRoot();
+        standInPins = StandInPins.install();
     }
 
     @AfterEach
-    void tearDown() {
-        if (markerDir != null) {
-            StandIns.killAll(markerDir);
-            TestAgents.deleteResourceRoot();
+    void tearDown() throws Exception {
+        try {
+            if (markerDir != null) {
+                StandIns.killAll(markerDir);
+                TestAgents.deleteResourceRoot();
+            }
+        } finally {
+            if (standInPins != null) {
+                standInPins.close();
+            }
         }
     }
 
@@ -201,23 +208,11 @@ class BinarySourcingTest {
         return job;
     }
 
-    private WorkflowJob realBinaryJob(JenkinsRule j) throws Exception {
-        // These tests exercise sourcing, not host metrics or export delivery.
-        globalEnv(j, "OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4317");
-        if ("linux".equals(RemoteComputerInfoRetriever.getOs())) {
-            Path sysfs = Files.createDirectories(tmp.resolve("sysfs"));
-            ONMonitConfig.get().setNeDefaultAdditionalOptions(
-                    "--collector.disable-defaults --path.sysfs=\"" + sysfs + "\"");
-        }
-        return job(j);
-    }
-
     @Test
-    @Tag("real-binaries")
     void uploadCachesBinariesOnAgent(JenkinsRule j) throws Exception {
-        RealBinaries.installResourceRoot(TestAgents.jenkinsHomeEnv());
+        StandIns.writeResourceRoot(TestAgents.jenkinsHomeEnv());
         DumbSlave agent = TestAgents.agent(j, "t", TestAgents.emptyDir(tmp), markerDir);
-        WorkflowJob job = realBinaryJob(j);
+        WorkflowJob job = job(j);
 
         WorkflowRun first = j.assertBuildStatus(Result.SUCCESS, job.scheduleBuild2(0));
         j.assertLogContains("(uploaded otelcol-contrib from master to remote machine)", first);
@@ -242,11 +237,10 @@ class BinarySourcingTest {
     }
 
     @Test
-    @Tag("real-binaries")
     void uploadRejectsSameNameWithDifferentBytes(JenkinsRule j) throws Exception {
-        RealBinaries.installResourceRoot(TestAgents.jenkinsHomeEnv());
+        StandIns.writeResourceRoot(TestAgents.jenkinsHomeEnv());
         DumbSlave agent = TestAgents.agent(j, "t", TestAgents.emptyDir(tmp), markerDir);
-        WorkflowJob job = realBinaryJob(j);
+        WorkflowJob job = job(j);
         j.assertBuildStatus(Result.SUCCESS, job.scheduleBuild2(0));
         List<Path> before = cached(agent, otelFilename());
         assertThat(before).hasSize(1);
@@ -254,15 +248,15 @@ class BinarySourcingTest {
         // The filename is unchanged, but the controller copy no longer matches the release.
         Files.write(resourceFile(otelFilename()), HTML_PAGE);
         WorkflowRun second = j.assertBuildStatus(Result.FAILURE, job.scheduleBuild2(0));
-        j.assertLogContains("SHA-256 mismatch for " + otelFilename(), second);
+        j.assertLogContains("SHA-256 mismatch for " + otelFilename()
+                + " uploaded from controller file " + resourceFile(otelFilename()), second);
         assertThat(cached(agent, otelFilename())).containsExactly(before.get(0));
         assertThat(leftoverTmpFiles(agent)).isEmpty();
     }
 
     @Test
-    @Tag("real-binaries")
     void downloadCachesBinariesOnAgent(JenkinsRule j) throws Exception {
-        RealBinaries.installResourceRoot(TestAgents.jenkinsHomeEnv());
+        StandIns.writeResourceRoot(TestAgents.jenkinsHomeEnv());
         String ne = "/" + exporterFilename();
         String oc = "/" + otelFilename();
         try (DownloadServer server = DownloadServer.startFiles(Map.of(
@@ -270,7 +264,7 @@ class BinarySourcingTest {
                 oc, resourceFile(otelFilename())))) {
             ONMonitConfig.get().setDownloadBaseUrl(server.baseUrl());
             DumbSlave agent = TestAgents.agent(j, "t", TestAgents.emptyDir(tmp), markerDir);
-            WorkflowJob job = realBinaryJob(j);
+            WorkflowJob job = job(j);
 
             WorkflowRun first = j.assertBuildStatus(Result.SUCCESS, job.scheduleBuild2(0));
             j.assertLogContains("(download otelcol-contrib from web to remote machine)", first);
@@ -294,13 +288,12 @@ class BinarySourcingTest {
     }
 
     @Test
-    @Tag("real-binaries")
     void failedDownloadLeavesNoPartialCacheFile(JenkinsRule j) throws Exception {
-        RealBinaries.installResourceRoot(TestAgents.jenkinsHomeEnv());
+        StandIns.writeResourceRoot(TestAgents.jenkinsHomeEnv());
         try (DownloadServer server = DownloadServer.start(Map.of())) {
             ONMonitConfig.get().setDownloadBaseUrl(server.baseUrl());
             DumbSlave agent = TestAgents.agent(j, "t", TestAgents.emptyDir(tmp), markerDir);
-            WorkflowRun run = j.assertBuildStatus(Result.SUCCESS, realBinaryJob(j).scheduleBuild2(0));
+            WorkflowRun run = j.assertBuildStatus(Result.SUCCESS, job(j).scheduleBuild2(0));
             j.assertLogContains("(uploaded otelcol-contrib from master to remote machine)", run);
             assertThat(leftoverTmpFiles(agent)).isEmpty();
             assertThat(cached(agent, otelFilename()))
@@ -327,21 +320,21 @@ class BinarySourcingTest {
             assertThat(cached(agent, exporterFilename())).as("cached exporter").isEmpty();
             assertThat(cached(agent, otelFilename())).as("cached otelcol-contrib").isEmpty();
             assertThat(leftoverTmpFiles(agent)).isEmpty();
-            j.assertLogContains("SHA-256 mismatch for " + exporterFilename(), first);
+            j.assertLogContains("SHA-256 mismatch for " + exporterFilename()
+                    + " downloaded from " + server.baseUrl() + ne, first);
             j.assertLogNotContains("[on-monit] Caching ", first);
         }
     }
 
     @Test
-    @Tag("real-binaries")
     void fallsBackToUploadWhenDownloadDoesNotWork(JenkinsRule j) throws Exception {
-        RealBinaries.installResourceRoot(TestAgents.jenkinsHomeEnv());
+        StandIns.writeResourceRoot(TestAgents.jenkinsHomeEnv());
         String ne = "/" + exporterFilename();
         String oc = "/" + otelFilename();
         try (DownloadServer server = DownloadServer.start(Map.of(ne, HTML_PAGE, oc, HTML_PAGE))) {
             ONMonitConfig.get().setDownloadBaseUrl(server.baseUrl());
             DumbSlave agent = TestAgents.agent(j, "t", TestAgents.emptyDir(tmp), markerDir);
-            WorkflowRun run = j.assertBuildStatus(Result.SUCCESS, realBinaryJob(j).scheduleBuild2(0));
+            WorkflowRun run = j.assertBuildStatus(Result.SUCCESS, job(j).scheduleBuild2(0));
             j.assertLogContains("SHA-256 mismatch for " + otelFilename(), run);
             j.assertLogContains("(uploaded otelcol-contrib from master to remote machine)", run);
             List<Path> otel = cached(agent, otelFilename());
@@ -369,9 +362,8 @@ class BinarySourcingTest {
     }
 
     @Test
-    @Tag("real-binaries")
     void cachedDownloadThatDoesNotWorkIsReplaced(JenkinsRule j) throws Exception {
-        RealBinaries.installResourceRoot(TestAgents.jenkinsHomeEnv());
+        StandIns.writeResourceRoot(TestAgents.jenkinsHomeEnv());
         String ne = "/" + exporterFilename();
         String oc = "/" + otelFilename();
         try (DownloadServer server = DownloadServer.startFiles(Map.of(
@@ -389,12 +381,30 @@ class BinarySourcingTest {
                 Files.setPosixFilePermissions(broken, PosixFilePermissions.fromString("rwxr-xr-x"));
             }
 
-            WorkflowRun run = j.assertBuildStatus(Result.SUCCESS, realBinaryJob(j).scheduleBuild2(0));
+            WorkflowRun run = j.assertBuildStatus(Result.SUCCESS, job(j).scheduleBuild2(0));
             j.assertLogContains("[on-monit] Replacing " + broken + ": SHA-256 mismatch for " + exporterFilename(), run);
             j.assertLogContains("[on-monit] Caching " + exporterBinary() + " in " + broken, run);
             assertThat(Files.mismatch(broken, resourceFile(exporterFilename()))).isEqualTo(-1);
             assertThat(leftoverTmpFiles(agent)).isEmpty();
         }
+    }
+
+    @Test
+    void nonExecutableCacheHitWithMatchingBytesIsReplaced(JenkinsRule j) throws Exception {
+        assumeTrue(!RemoteComputerInfoRetriever.isWindows());
+        StandIns.writeResourceRoot(TestAgents.jenkinsHomeEnv());
+        DumbSlave agent = TestAgents.agent(j, "t", TestAgents.emptyDir(tmp), markerDir);
+        WorkflowJob job = job(j);
+        j.assertBuildStatus(Result.SUCCESS, job.scheduleBuild2(0));
+        Path exporter = cached(agent, exporterFilename()).get(0);
+        Files.setPosixFilePermissions(exporter, PosixFilePermissions.fromString("rw-r--r--"));
+        assertThat(Files.mismatch(exporter, resourceFile(exporterFilename()))).isEqualTo(-1);
+
+        WorkflowRun second = j.assertBuildStatus(Result.SUCCESS, job.scheduleBuild2(0));
+        j.assertLogContains("[on-monit] Replacing " + exporter, second);
+        j.assertLogContains("[on-monit] Caching " + exporterBinary() + " in " + exporter, second);
+        assertThat(Files.getPosixFilePermissions(exporter))
+                .contains(PosixFilePermission.OWNER_EXECUTE);
     }
 
     @Test

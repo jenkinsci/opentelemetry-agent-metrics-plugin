@@ -258,6 +258,64 @@ class BinaryCacheTest {
     }
 
     @Test
+    void badDigestDoesNotReachLauncher() throws Exception {
+        FilePath key = new FilePath(tmp.resolve("key").toFile());
+        var checksum = BinaryCache.matchingSha256(BinaryCache.sha256Hex("trusted"), "fixture");
+        var check = checksum.then(file -> {
+            throw new AssertionError("bytes that did not pass the checksum must not reach the launcher");
+        });
+        assertThatThrownBy(() -> BinaryCache.populate(key, "fixture", content("different"), check, TaskListener.NULL))
+                .isInstanceOf(IOException.class)
+                .hasMessageContaining("SHA-256 mismatch");
+        assertThat(names(tmp.resolve("key"))).isEmpty();
+    }
+
+    @Test
+    void perBuildCopyWithoutCacheRejectsAndDeletesBadBytes() throws Exception {
+        String previous = System.setProperty(BinaryCache.ENABLED_PROPERTY, "false");
+        try {
+            FilePath fallback = new FilePath(tmp.resolve("per-build").toFile());
+            var checksum = BinaryCache.matchingSha256(BinaryCache.sha256Hex("trusted"), "fixture");
+            assertThatThrownBy(() -> BinaryCache.obtain(new FilePath(tmp.toFile()), TaskListener.NULL,
+                    "fixture", "key", "fixture", () -> fallback, content("short"), checksum, ACCEPT))
+                    .isInstanceOf(IOException.class)
+                    .hasMessageContaining("SHA-256 mismatch");
+            assertThat(tmp.resolve("per-build")).doesNotExist();
+        } finally {
+            if (previous == null) {
+                System.clearProperty(BinaryCache.ENABLED_PROPERTY);
+            } else {
+                System.setProperty(BinaryCache.ENABLED_PROPERTY, previous);
+            }
+        }
+    }
+
+    @Test
+    void checksumOptOutIsSeparateFromLauncherCheck() throws Exception {
+        String previous = System.setProperty(ReleaseChecks.ENABLED_PROPERTY, "false");
+        try {
+            FilePath key = new FilePath(tmp.resolve("key").toFile());
+            var check = ReleaseChecks.forExecutable("custom", "test source").then(REJECT_ALL);
+            assertThatThrownBy(() -> BinaryCache.populate(key, "custom", content("custom"), check, TaskListener.NULL))
+                    .isInstanceOf(IOException.class)
+                    .hasMessage("does not work: custom");
+            assertThat(names(tmp.resolve("key"))).isEmpty();
+        } finally {
+            if (previous == null) {
+                System.clearProperty(ReleaseChecks.ENABLED_PROPERTY);
+            } else {
+                System.setProperty(ReleaseChecks.ENABLED_PROPERTY, previous);
+            }
+        }
+    }
+
+    @Test
+    void downloadMismatchSourceOmitsCredentialsAndQuery() {
+        assertThat(ReleaseChecks.downloadSource("https://user:pass@example.test:8443/mirror/tool?token=secret#fragment"))
+                .isEqualTo("downloaded from https://example.test:8443/mirror/tool");
+    }
+
+    @Test
     void allSupportedExecutableNamesHavePins() throws Exception {
         for (String os : List.of("linux", "darwin", "win")) {
             for (boolean amd64 : List.of(true, false)) {

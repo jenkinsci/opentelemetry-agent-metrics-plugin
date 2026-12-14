@@ -1,6 +1,9 @@
 package io.jenkins.plugins.onmonit.util;
 
+import jenkins.util.SystemProperties;
+
 import java.io.IOException;
+import java.net.URI;
 import java.util.Map;
 
 /** SHA-256 pins for the executables named by ResourceUtil. */
@@ -30,14 +33,52 @@ public final class ReleaseChecks {
             Map.entry("windows_exporter-0.31.3-amd64.exe",
                     "a442b04096b16ee76300115604f739e9a3a2d482e2cbb308b0a141b5fd034631"));
 
+    /** Controller-only switch for the pinned digest check; does not disable the cache or launcher check. */
+    public static final String ENABLED_PROPERTY = "io.jenkins.plugins.onmonit.verifyChecksums";
+
+    // Scoped stand-in hashes for the test harness, never populated from plugin or agent configuration.
+    private static volatile Map<String, String> testPins = Map.of();
+
+    static synchronized AutoCloseable useTestPins(Map<String, String> pins) {
+        Map<String, String> previous = testPins;
+        testPins = Map.copyOf(pins);
+        return () -> {
+            synchronized (ReleaseChecks.class) {
+                testPins = previous;
+            }
+        };
+    }
+
     private ReleaseChecks() {}
 
-    /** Verifies a cached executable against its pinned release, not against its configured source. */
-    public static BinaryCache.Check forExecutable(String filename) throws IOException {
-        String expected = SHA256.get(filename);
-        if (expected == null) {
-            throw new IOException("No pinned SHA-256 for " + filename);
+    /** Describes the configured download without leaking user info, query parameters, or fragments. */
+    public static String downloadSource(String url) {
+        try {
+            URI uri = URI.create(url);
+            if (uri.getHost() != null) {
+                String port = uri.getPort() < 0 ? "" : ":" + uri.getPort();
+                return "downloaded from " + uri.getScheme() + "://" + uri.getHost() + port + uri.getRawPath();
+            }
+        } catch (IllegalArgumentException ignored) {
+            // Do not echo a URL that cannot be safely redacted.
         }
-        return BinaryCache.matchingSha256(expected, filename);
+        return "downloaded from the configured URL";
+    }
+
+    /** Verifies executable bytes against the pinned release, independently of the configured source. */
+    public static BinaryCache.Check forExecutable(String filename) throws IOException {
+        return forExecutable(filename, null);
+    }
+
+    public static BinaryCache.Check forExecutable(String filename, String source) throws IOException {
+        if (!SystemProperties.getBoolean(ENABLED_PROPERTY, true)) {
+            return file -> {};
+        }
+        String description = source == null ? filename : filename + " " + source;
+        String expected = testPins.getOrDefault(filename, SHA256.get(filename));
+        if (expected == null) {
+            throw new IOException("No pinned SHA-256 for " + description);
+        }
+        return BinaryCache.matchingSha256(expected, description);
     }
 }

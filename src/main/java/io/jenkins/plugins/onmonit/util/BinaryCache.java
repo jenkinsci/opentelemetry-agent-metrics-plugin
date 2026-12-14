@@ -30,11 +30,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * {@code <agent root>/caches/opentelemetry-agent-metrics/<key>/<filename>}, so that they are transferred only once
  * per agent instead of once per build.
  * <p>
- * A file is cached only once it was completely written and passed a {@link Check} (a pinned SHA-256 comparison): it is written to a uniquely named temporary file next to its final place, checked there, and
- * then moved into place. So a download that is not a working executable, such as an HTML page that
- * a proxy answered with, is never cached. As a file cached by an earlier version was not checked, and a file can be
- * damaged later, a cached file is checked again before each use, and replaced if it fails. Cached files are never
- * deleted by the plugin: old keys stay so that a plugin rollback can reuse its version.
+ * A cache fill is written to a uniquely named temporary file, checked with SHA-256 and the build's launcher,
+ * and only then moved into place. Each cache hit is checked again, because it may have been written by an older
+ * plugin or changed since it was cached. Old keys are retained so a plugin rollback can reuse its version.
  */
 public final class BinaryCache {
 
@@ -62,11 +60,18 @@ public final class BinaryCache {
 	@FunctionalInterface
 	public interface Check {
 		/**
-		 * Checks {@code file} without running it. The file may be moved immediately afterwards.
+		 * Checks {@code file}. The file may be moved immediately afterwards.
 		 *
 		 * @throws IOException if {@code file} fails the check, with a message saying why
 		 */
 		void verify(FilePath file) throws IOException, InterruptedException;
+
+		default Check then(Check next) {
+			return file -> {
+				verify(file);
+				next.verify(file);
+			};
+		}
 	}
 
 	/**
@@ -93,29 +98,26 @@ public final class BinaryCache {
 	 * @param fallback    creates a per-build temporary file if the cache is disabled or unavailable; the caller
 	 *                    is responsible for deleting that file
 	 * @param writer      writes the executable
-	 * @param check       checks the executable before it is cached, and a cached one before it is used, see
-	 *                    {@link #populate}; a per-build temporary file is not checked, so that disabling the cache
-	 *                    restores the behaviour from before the cache
+	 * @param checksum    verifies both per-build and cached copies before use
+	 * @param launcher    verifies that a cache candidate is usable through the build's launcher, after its checksum
 	 * @return the executable, marked executable
 	 */
 	public static FilePath obtain(FilePath temp, TaskListener listener, String displayName, String key, String filename,
-			TempFileFactory fallback, Writer writer, Check check) throws IOException, InterruptedException {
+			TempFileFactory fallback, Writer writer, Check checksum, Check launcher) throws IOException, InterruptedException {
 		FilePath root = isEnabled() ? cacheRoot(temp) : null;
 		if (root == null) {
 			FilePath file = fallback.create();
-			boolean written = false;
 			try {
 				writer.writeTo(file);
 				file.chmod(0755);
-				written = true;
-			} finally {
-				if (!written) {
-					file.delete();
-				}
+				checksum.verify(file);
+				return file;
+			} catch (IOException | InterruptedException | RuntimeException | Error e) {
+				deleteTmp(file, e, listener);
+				throw e;
 			}
-			return file;
 		}
-		Result result = populate(root.child(key), filename, writer, check, listener);
+		Result result = populate(root.child(key), filename, writer, checksum.then(launcher), listener);
 		if (result.hit()) {
 			listener.getLogger().println("[on-monit] Using cached " + displayName + " from " + result.file().getRemote());
 		} else {
@@ -169,6 +171,7 @@ public final class BinaryCache {
 		}
 		keyDir.mkdirs();
 		boolean exe = filename.toLowerCase(Locale.ROOT).endsWith(".exe");
+		// The launcher needs .exe on Windows. Keep the temporary name short to limit path length.
 		FilePath tmp = keyDir.createTempFile(TMP_PREFIX, exe ? TMP_SUFFIX + ".exe" : TMP_SUFFIX);
 		Throwable failure = null;
 		try {
