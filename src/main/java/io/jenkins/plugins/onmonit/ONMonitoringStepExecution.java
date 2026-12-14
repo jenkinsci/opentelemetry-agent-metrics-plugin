@@ -652,9 +652,9 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 		}
 
 		// TODO UI could be streamlined by unifying implementation (trying remote and fallback to upload)
-        Run<?, ?> build = getBuild();
-        FilePath workspace = getWorkspace();
-        Launcher launcher = getLauncher();
+		Run<?, ?> build = getBuild();
+		FilePath workspace = getWorkspace();
+		Launcher launcher = getLauncher();
 		ComputerInfo info = RemoteComputerInfoRetriever.getRemoteInfo(launcher);
 		Semaphore portSync = AvailablePortRetriever.getSyncOjbectForLauncher(launcher);
 		Map<String, Throwable> faults = new LinkedHashMap<>();
