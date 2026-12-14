@@ -205,8 +205,6 @@ class ONMonitoringStepTest {
         assertThat(StandIns.markers(markerDir)).isEmpty();
         assertThat(run.getAction(MonitoringAction.class)).isNotNull();
     }
-
-
     @Test
     void launchCollectorOutsideNodeFailsWithClearMessage(JenkinsRule j) throws Exception {
         WorkflowJob job = job(j, "p", "onMonit {\n    echo 'inside'\n}");
