@@ -23,6 +23,7 @@ public class ExecDownloadedOtelContribProcess extends ExecRemoteOtelContribProce
 	protected ArgumentListBuilder getCmd() throws IOException, InterruptedException {
 		String filename = ResourceUtil.getOtelFilename(info.getOs(), info.isAmd64());
 		String url = ONMonitConfig.get().getDownloadBaseUrl() + "/" + filename;
+		String origin = ReleaseChecks.downloadSource(url);
 		try {
 			VirtualChannel channel = launcherProvider.getLauncher().getChannel();
 			if (channel == null) {
@@ -30,7 +31,9 @@ public class ExecDownloadedOtelContribProcess extends ExecRemoteOtelContribProce
 			}
 			FilePath executableFile = BinaryCache.obtain(temp, listener, "otelcol-contrib", BinaryCache.sha256Hex(url),
 					filename, this::createTempExecutableFile, BinaryCache.download(channel, url),
-					ReleaseChecks.forExecutable(filename));
+					ReleaseChecks.forExecutable(filename, origin),
+					new VersionCheck(launcherProvider, listener, filename + " " + origin,
+							ExecRemoteOtelContribProcessFactory.REQUIRED_VERSION));
 			return new ArgumentListBuilder(executableFile.getRemote());
 		} catch (InterruptedException e) {
 			listener.fatalError("InterruptedException while writing otelcol-contrib executable %s", e);

@@ -24,12 +24,15 @@ public class ExecUploadedOtelContribProcess extends ExecRemoteOtelContribProcess
 		try {
 			String filename = ResourceUtil.getOtelFilename(info.getOs(), info.isAmd64());
 			Path source = ResourceUtil.getOtelCollectorPath(info.getOs(), info.isAmd64());
+			String origin = "uploaded from controller file " + source;
 			FilePath executableFile = BinaryCache.obtain(temp, listener, "otelcol-contrib", BinaryCache.uploadKey(source),
 					filename, this::createTempExecutableFile, target -> {
 						try (OutputStream w = target.write()) {
 							ResourceUtil.writeOtelCollector(w, info.getOs(), info.isAmd64());
 						}
-					}, ReleaseChecks.forExecutable(filename));
+					}, ReleaseChecks.forExecutable(filename, origin),
+					new VersionCheck(launcherProvider, listener, filename + " " + origin,
+							ExecRemoteOtelContribProcessFactory.REQUIRED_VERSION));
 			return new ArgumentListBuilder(executableFile.getRemote());
 		} catch (InterruptedException e) {
 			listener.fatalError("InterruptedException while writing otelcol-contrib executable %s", e);

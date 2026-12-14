@@ -148,7 +148,9 @@ These executables are available for download on
 * https://github.com/prometheus/node_exporter/releases
 * https://github.com/prometheus-community/windows_exporter/releases
 
-Be sure to use the exact versions required by this plugin!
+Use the exact upstream release executables for downloads and controller uploads. A custom build is rejected by
+default even if it reports the required version. To use a trusted custom build, install it on the agents' `PATH`.
+If that is not possible, the controller-only checksum opt-out below is available, but removes the integrity check.
 
 #### Example
 
@@ -185,10 +187,11 @@ first build on that agent instead of by every build. The build log shows either
     Changing the file contents changes the cache key; a new cache entry still requires a matching release checksum.
   * downloaded: the SHA-256 (hex) of the full download URL (base URL + file name). Changing the base URL uses a new
     cache entry; the URL is not used to establish integrity.
-* **Checks:** before caching a file and on each cache hit, the plugin compares the executable's SHA-256 to the
-  pinned digest for that release and platform. The digest is independent of the configured source. If the check fails,
-  the file is not used and the plugin tries the next source. Cached binaries are not run with `--version` to validate
-  them; executables already on the agent's `PATH` are still checked separately.
+* **Checks:** downloaded and controller-uploaded executables are checked against the pinned SHA-256 digest for
+  their release and platform before caching, on every cache hit, and before a per-build copy is used. The digest
+  is independent of the configured source. Cache candidates that pass the digest check also run `--version`
+  through the build's launcher to confirm they are runnable there. An unusable cache entry is replaced only by a
+  verified copy; if the source fails, the plugin tries the next source. The agent's `PATH` source is unchanged.
 * **Concurrency:** a file is written to a uniquely named temporary file next to its final place, checked there, and
   atomically moved into place, so concurrent builds on the same agent are safe and a file under its final name is always
   complete.
@@ -197,7 +200,9 @@ first build on that agent instead of by every build. The build log shows either
   `<agent root>/caches/opentelemetry-agent-metrics/` themselves when needed. It is safe to delete while no build
   using `onMonit` runs on that agent; the next build populates it again.
 * **Off switch:** start the Jenkins **controller** JVM with `-Dio.jenkins.plugins.onmonit.cacheBinaries=false` to
-  disable the cache and go back to a per-build copy in the workspace `@tmp` directory, which is not checked.
+  disable the cache and use a per-build copy in the workspace `@tmp` directory. That copy is still checksum-verified.
+* **Checksum opt-out:** `-Dio.jenkins.plugins.onmonit.verifyChecksums=false` on the **controller** disables only
+  the SHA-256 check. Caching and its launcher check are unchanged. Only use this for sources you trust.
 
 ### (Optional) Using insecure http protocol
 
