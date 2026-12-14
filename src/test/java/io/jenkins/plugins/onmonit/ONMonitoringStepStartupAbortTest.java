@@ -20,9 +20,11 @@ import io.jenkins.plugins.onmonit.testing.Marker;
 import io.jenkins.plugins.onmonit.testing.StandIn;
 import io.jenkins.plugins.onmonit.testing.StandIns;
 import io.jenkins.plugins.onmonit.testing.TestAgents;
+import io.jenkins.plugins.onmonit.util.BinaryCache;
 import io.jenkins.plugins.onmonit.util.ComputerInfo;
 import io.jenkins.plugins.onmonit.util.RemoteComputerInfoRetriever;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.file.Files;
@@ -111,10 +113,12 @@ class ONMonitoringStepStartupAbortTest {
         // launch has surely completed, so that the abort comes while the probe runs: an abort while it is being
         // launched reaches the probe in another form, see ExecRemoteProcessFactoryTest.
         Path exporter = bin.resolve("node_exporter");
-        Files.writeString(exporter, "#!/bin/sh\n"
-                + "PATH=/usr/bin:/bin\n"
-                + "if [ \"$1\" = \"--version\" ]; then sleep 2; touch '" + probing + "'; exec sleep 60; fi\n"
-                + "exit 1\n");
+        Files.writeString(
+                exporter,
+                "#!/bin/sh\n"
+                        + "PATH=/usr/bin:/bin\n"
+                        + "if [ \"$1\" = \"--version\" ]; then sleep 2; touch '" + probing + "'; exec sleep 60; fi\n"
+                        + "exit 1\n");
         Files.setPosixFilePermissions(exporter, PosixFilePermissions.fromString("rwxr-xr-x"));
         TestAgents.agent(j, "t", bin, markerDir);
         WorkflowRun run = job(j, "onMonit { echo 'inside' }").scheduleBuild2(0).waitForStart();
@@ -161,9 +165,11 @@ class ONMonitoringStepStartupAbortTest {
         });
         server.start();
         try {
-            ONMonitConfig.get().setDownloadBaseUrl(Loopback.httpUrl(server.getAddress().getPort()));
+            ONMonitConfig.get()
+                    .setDownloadBaseUrl(Loopback.httpUrl(server.getAddress().getPort()));
             TestAgents.agent(j, "t", TestAgents.emptyDir(tmp), markerDir);
-            WorkflowRun run = job(j, "onMonit { echo 'inside' }").scheduleBuild2(0).waitForStart();
+            WorkflowRun run =
+                    job(j, "onMonit { echo 'inside' }").scheduleBuild2(0).waitForStart();
             try {
                 assertThat(requested.await(1, TimeUnit.MINUTES))
                         .as("node_exporter download requested")
@@ -186,6 +192,148 @@ class ONMonitoringStepStartupAbortTest {
         } finally {
             release.countDown();
             server.stop(0);
+        }
+    }
+
+    /**
+     * When the download server accepts the connection but never responds, the download times out and {@code onMonit}
+     * falls back to the next source instead of hanging.
+     */
+    @Test
+    void downloadTimeoutFallsBackToNextSource(JenkinsRule j) throws Exception {
+        globalEnv(j, "OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4317");
+        StandIns.writeResourceRoot(TestAgents.jenkinsHomeEnv());
+        CountDownLatch release = new CountDownLatch(1);
+        HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                release.await(2, TimeUnit.MINUTES);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        server.start();
+        String prevConnect = System.getProperty(BinaryCache.DOWNLOAD_CONNECT_TIMEOUT_PROPERTY);
+        String prevRead = System.getProperty(BinaryCache.DOWNLOAD_READ_TIMEOUT_PROPERTY);
+        System.setProperty(BinaryCache.DOWNLOAD_CONNECT_TIMEOUT_PROPERTY, "1000");
+        System.setProperty(BinaryCache.DOWNLOAD_READ_TIMEOUT_PROPERTY, "1000");
+        try {
+            ONMonitConfig.get()
+                    .setDownloadBaseUrl(Loopback.httpUrl(server.getAddress().getPort()));
+            TestAgents.agent(j, "t", TestAgents.emptyDir(tmp), markerDir);
+            WorkflowJob job = j.createProject(WorkflowJob.class, "p");
+            job.setDefinition(new CpsFlowDefinition("node('t') {\n  onMonit { echo 'inside' }\n}", true));
+            WorkflowRun run = j.buildAndAssertSuccess(job);
+            j.assertLogContains("inside", run);
+            j.assertLogContains("(download node_exporter from web to remote machine)", run);
+            j.assertLogContains("(uploaded node_exporter from master to remote machine)", run);
+        } finally {
+            restoreProperty(BinaryCache.DOWNLOAD_CONNECT_TIMEOUT_PROPERTY, prevConnect);
+            restoreProperty(BinaryCache.DOWNLOAD_READ_TIMEOUT_PROPERTY, prevRead);
+            release.countDown();
+            server.stop(0);
+        }
+    }
+
+    /**
+     * When the download server sends headers and part of the body then stalls, the download times out, the next source
+     * is tried, and no partial temporary file remains in the cache.
+     */
+    @Test
+    void stalledDownloadBodyTimesOutAndLeavesNoPartialCacheFile(JenkinsRule j) throws Exception {
+        globalEnv(j, "OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4317");
+        StandIns.writeResourceRoot(TestAgents.jenkinsHomeEnv());
+        CountDownLatch release = new CountDownLatch(1);
+        HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                exchange.sendResponseHeaders(200, 1024);
+                OutputStream out = exchange.getResponseBody();
+                out.write(new byte[] {1, 2, 3, 4});
+                out.flush();
+                release.await(2, TimeUnit.MINUTES);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        server.start();
+        String prevConnect = System.getProperty(BinaryCache.DOWNLOAD_CONNECT_TIMEOUT_PROPERTY);
+        String prevRead = System.getProperty(BinaryCache.DOWNLOAD_READ_TIMEOUT_PROPERTY);
+        System.setProperty(BinaryCache.DOWNLOAD_CONNECT_TIMEOUT_PROPERTY, "1000");
+        System.setProperty(BinaryCache.DOWNLOAD_READ_TIMEOUT_PROPERTY, "1000");
+        try {
+            ONMonitConfig.get()
+                    .setDownloadBaseUrl(Loopback.httpUrl(server.getAddress().getPort()));
+            DumbSlave agent = TestAgents.agent(j, "t", TestAgents.emptyDir(tmp), markerDir);
+            WorkflowJob job = j.createProject(WorkflowJob.class, "p");
+            job.setDefinition(new CpsFlowDefinition("node('t') {\n  onMonit { echo 'inside' }\n}", true));
+            WorkflowRun run = j.buildAndAssertSuccess(job);
+            j.assertLogContains("inside", run);
+            j.assertLogContains("(uploaded node_exporter from master to remote machine)", run);
+            Path cacheRoot = Path.of(agent.getRemoteFS(), "caches", "opentelemetry-agent-metrics");
+            try (Stream<Path> files = Files.walk(cacheRoot)) {
+                List<Path> partialFiles = files.filter(Files::isRegularFile)
+                        .filter(p -> p.getFileName().toString().contains(".tmp"))
+                        .toList();
+                assertThat(partialFiles)
+                        .as("partial temp files remaining in cache")
+                        .isEmpty();
+            }
+        } finally {
+            restoreProperty(BinaryCache.DOWNLOAD_CONNECT_TIMEOUT_PROPERTY, prevConnect);
+            restoreProperty(BinaryCache.DOWNLOAD_READ_TIMEOUT_PROPERTY, prevRead);
+            release.countDown();
+            server.stop(0);
+        }
+    }
+
+    /**
+     * A download timeout is reported as a normal failure rather than a build abort, even when no fallback source
+     * succeeds.
+     */
+    @Test
+    void downloadTimeoutDoesNotAbortBuild(JenkinsRule j) throws Exception {
+        globalEnv(j, "OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4317");
+        CountDownLatch release = new CountDownLatch(1);
+        HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                release.await(2, TimeUnit.MINUTES);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        server.start();
+        String prevConnect = System.getProperty(BinaryCache.DOWNLOAD_CONNECT_TIMEOUT_PROPERTY);
+        String prevRead = System.getProperty(BinaryCache.DOWNLOAD_READ_TIMEOUT_PROPERTY);
+        System.setProperty(BinaryCache.DOWNLOAD_CONNECT_TIMEOUT_PROPERTY, "1000");
+        System.setProperty(BinaryCache.DOWNLOAD_READ_TIMEOUT_PROPERTY, "1000");
+        try {
+            ONMonitConfig.get()
+                    .setDownloadBaseUrl(Loopback.httpUrl(server.getAddress().getPort()));
+            TestAgents.agent(j, "t", TestAgents.emptyDir(tmp), markerDir);
+            WorkflowJob job = j.createProject(WorkflowJob.class, "p");
+            job.setDefinition(new CpsFlowDefinition(
+                    "node('t') {\n  try {\n    onMonit { echo 'inside' }\n  } finally {\n    echo 'after'\n  }\n}",
+                    true));
+            WorkflowRun run =
+                    j.assertBuildStatus(Result.FAILURE, job.scheduleBuild2(0).get());
+            j.assertLogContains("SocketTimeoutException", run);
+            j.assertLogContains("after", run);
+            j.assertLogNotContains("inside", run);
+        } finally {
+            restoreProperty(BinaryCache.DOWNLOAD_CONNECT_TIMEOUT_PROPERTY, prevConnect);
+            restoreProperty(BinaryCache.DOWNLOAD_READ_TIMEOUT_PROPERTY, prevRead);
+            release.countDown();
+            server.stop(0);
+        }
+    }
+
+    private static void restoreProperty(String key, String previousValue) {
+        if (previousValue == null) {
+            System.clearProperty(key);
+        } else {
+            System.setProperty(key, previousValue);
         }
     }
 
