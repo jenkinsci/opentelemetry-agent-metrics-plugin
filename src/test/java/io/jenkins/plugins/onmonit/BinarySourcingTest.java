@@ -14,6 +14,7 @@ import io.jenkins.plugins.onmonit.testing.StandIn;
 import io.jenkins.plugins.onmonit.testing.StandIns;
 import io.jenkins.plugins.onmonit.testing.TestAgents;
 import io.jenkins.plugins.onmonit.util.BinaryCache;
+import io.jenkins.plugins.onmonit.util.ReleaseChecks;
 import io.jenkins.plugins.onmonit.util.RemoteComputerInfoRetriever;
 import io.jenkins.plugins.onmonit.util.StandInPins;
 import java.nio.charset.StandardCharsets;
@@ -78,19 +79,6 @@ class BinarySourcingTest {
         return j.assertBuildStatus(expected, job.scheduleBuild2(0));
     }
 
-    private WorkflowRun buildWithoutCache(JenkinsRule j, Path pathDir, Result expected) throws Exception {
-        String previous = System.setProperty(BinaryCache.ENABLED_PROPERTY, "false");
-        try {
-            return build(j, pathDir, expected);
-        } finally {
-            if (previous == null) {
-                System.clearProperty(BinaryCache.ENABLED_PROPERTY);
-            } else {
-                System.setProperty(BinaryCache.ENABLED_PROPERTY, previous);
-            }
-        }
-    }
-
     private static Path resourceFile(String filename) {
         return TestAgents.jenkinsHomeEnv().resolve("opentelemetry-agent-metrics").resolve(filename);
     }
@@ -126,7 +114,7 @@ class BinarySourcingTest {
                 ne, StandIns.bytesFor(StandIns.exporterRole()),
                 oc, StandIns.bytesFor(StandIn.Role.OTELCOL)))) {
             ONMonitConfig.get().setDownloadBaseUrl(server.baseUrl());
-            WorkflowRun run = buildWithoutCache(j, TestAgents.emptyDir(tmp), Result.SUCCESS);
+            WorkflowRun run = build(j, TestAgents.emptyDir(tmp), Result.SUCCESS);
             j.assertLogContains("(download otelcol-contrib from web to remote machine)", run);
             assertThat(server.requestedPaths()).containsExactlyInAnyOrder(ne, oc);
         }
@@ -135,7 +123,7 @@ class BinarySourcingTest {
     @Test
     void uploadsFromJenkinsHome(JenkinsRule j) throws Exception {
         StandIns.writeResourceRoot(TestAgents.jenkinsHomeEnv());
-        WorkflowRun run = buildWithoutCache(j, TestAgents.emptyDir(tmp), Result.SUCCESS);
+        WorkflowRun run = build(j, TestAgents.emptyDir(tmp), Result.SUCCESS);
         j.assertLogContains("(uploaded otelcol-contrib from master to remote machine)", run);
     }
 
@@ -144,7 +132,7 @@ class BinarySourcingTest {
         StandIns.writeResourceRoot(TestAgents.jenkinsHomeEnv());
         try (DownloadServer server = DownloadServer.start(Map.of())) {
             ONMonitConfig.get().setDownloadBaseUrl(server.baseUrl());
-            WorkflowRun run = buildWithoutCache(j, TestAgents.emptyDir(tmp), Result.SUCCESS);
+            WorkflowRun run = build(j, TestAgents.emptyDir(tmp), Result.SUCCESS);
             j.assertLogContains("(uploaded otelcol-contrib from master to remote machine)", run);
             assertThat(server.requestedPaths()).isNotEmpty();
         }
@@ -405,6 +393,43 @@ class BinarySourcingTest {
         j.assertLogContains("[on-monit] Caching " + exporterBinary() + " in " + exporter, second);
         assertThat(Files.getPosixFilePermissions(exporter))
                 .contains(PosixFilePermission.OWNER_EXECUTE);
+    }
+
+    @Test
+    void perBuildCopyIsCheckedWhenCacheIsDisabled(JenkinsRule j) throws Exception {
+        StandIns.writeResourceRoot(TestAgents.jenkinsHomeEnv());
+        Files.write(resourceFile(otelFilename()), HTML_PAGE);
+        System.setProperty(BinaryCache.ENABLED_PROPERTY, "false");
+        try {
+            TestAgents.agent(j, "t", TestAgents.emptyDir(tmp), markerDir);
+            WorkflowRun run = j.assertBuildStatus(Result.FAILURE, job(j).scheduleBuild2(0));
+            j.assertLogContains("SHA-256 mismatch for " + otelFilename()
+                    + " uploaded from controller file " + resourceFile(otelFilename()), run);
+            j.assertLogNotContains("node_exporter + otel-contrib started", run);
+        } finally {
+            System.clearProperty(BinaryCache.ENABLED_PROPERTY);
+        }
+    }
+
+    @Test
+    void checksumOptOutAcceptsCustomBuildUntilItIsTurnedBackOn(JenkinsRule j) throws Exception {
+        // Without the stand-in pins, the stand-ins are custom builds: the right version, but not the release bytes.
+        standInPins.close();
+        standInPins = null;
+        StandIns.writeResourceRoot(TestAgents.jenkinsHomeEnv());
+        TestAgents.agent(j, "t", TestAgents.emptyDir(tmp), markerDir);
+        WorkflowJob job = job(j);
+        System.setProperty(ReleaseChecks.ENABLED_PROPERTY, "false");
+        try {
+            WorkflowRun optedOut = j.assertBuildStatus(Result.SUCCESS, job.scheduleBuild2(0));
+            j.assertLogContains("[on-monit] Caching otelcol-contrib", optedOut);
+            j.assertLogNotContains("SHA-256 mismatch", optedOut);
+        } finally {
+            System.clearProperty(ReleaseChecks.ENABLED_PROPERTY);
+        }
+        // An entry cached while the check was off is checked again, and the custom build is refused.
+        WorkflowRun checked = j.assertBuildStatus(Result.FAILURE, job.scheduleBuild2(0));
+        j.assertLogContains("SHA-256 mismatch for " + otelFilename(), checked);
     }
 
     @Test

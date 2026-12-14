@@ -32,7 +32,7 @@ public class ExecDownloadedNodeExporterProcess extends ExecRemoteNodeExporterPro
 			FilePath executableFile = BinaryCache.obtain(temp, listener, getExecutableName(), BinaryCache.sha256Hex(url),
 					filename, this::createTempExecutableFile, BinaryCache.download(channel, url),
 					ReleaseChecks.forExecutable(filename, origin),
-					new VersionCheck(launcherProvider, listener, filename + " " + origin,
+					new VersionCheck(launcherProvider, listener, getExecutableName() + " " + origin,
 							ExecRemoteNodeExporterProcessFactory.requiredVersion(info)));
 			return new ArgumentListBuilder(executableFile.getRemote());
 		} catch (InterruptedException e) {

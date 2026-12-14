@@ -31,7 +31,7 @@ public class ExecUploadedOtelContribProcess extends ExecRemoteOtelContribProcess
 							ResourceUtil.writeOtelCollector(w, info.getOs(), info.isAmd64());
 						}
 					}, ReleaseChecks.forExecutable(filename, origin),
-					new VersionCheck(launcherProvider, listener, filename + " " + origin,
+					new VersionCheck(launcherProvider, listener, "otelcol-contrib " + origin,
 							ExecRemoteOtelContribProcessFactory.REQUIRED_VERSION));
 			return new ArgumentListBuilder(executableFile.getRemote());
 		} catch (InterruptedException e) {

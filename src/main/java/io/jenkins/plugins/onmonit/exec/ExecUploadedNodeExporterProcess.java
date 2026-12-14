@@ -31,7 +31,7 @@ public class ExecUploadedNodeExporterProcess extends ExecRemoteNodeExporterProce
 							ResourceUtil.writeNodeExporter(w, info.getOs(), info.isAmd64());
 						}
 					}, ReleaseChecks.forExecutable(filename, origin),
-					new VersionCheck(launcherProvider, listener, filename + " " + origin,
+					new VersionCheck(launcherProvider, listener, getExecutableName() + " " + origin,
 							ExecRemoteNodeExporterProcessFactory.requiredVersion(info)));
 			return new ArgumentListBuilder(executableFile.getRemote());
 		} catch (InterruptedException e) {

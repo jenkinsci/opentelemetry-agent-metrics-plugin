@@ -30,9 +30,12 @@ import java.util.concurrent.ConcurrentHashMap;
  * {@code <agent root>/caches/opentelemetry-agent-metrics/<key>/<filename>}, so that they are transferred only once
  * per agent instead of once per build.
  * <p>
- * A cache fill is written to a uniquely named temporary file, checked with SHA-256 and the build's launcher,
- * and only then moved into place. Each cache hit is checked again, because it may have been written by an older
- * plugin or changed since it was cached. Old keys are retained so a plugin rollback can reuse its version.
+ * A file is cached only once it was completely written and passed a {@link Check} (its SHA-256 is compared with the
+ * pinned release digest, then it is run with {@code --version}): it is written to a uniquely named temporary file next
+ * to its final place, checked there, and then moved into place. So a download that is not the release executable, such
+ * as an HTML page that a proxy answered with, is never cached. As a file cached by an earlier version was not checked
+ * this way, and a file can be damaged later, a cached file is checked again before each use, and replaced if it fails.
+ * Cached files are never deleted by the plugin: old keys stay so that a plugin rollback can reuse its version.
  */
 public final class BinaryCache {
 
@@ -56,16 +59,18 @@ public final class BinaryCache {
 		FilePath create() throws IOException, InterruptedException;
 	}
 
-	/** Checks an executable before it is used, see {@link #populate}. */
+	/** Checks that an executable can be used, see {@link #populate}. */
 	@FunctionalInterface
 	public interface Check {
 		/**
-		 * Checks {@code file}. The file may be moved immediately afterwards.
+		 * Checks {@code file}, for example by comparing its SHA-256 or running it with {@code --version}. Any process it
+		 * starts must have exited when it returns, as the file may be moved right after.
 		 *
 		 * @throws IOException if {@code file} fails the check, with a message saying why
 		 */
 		void verify(FilePath file) throws IOException, InterruptedException;
 
+		/** A check that runs this check and, only if it passes, {@code next}. */
 		default Check then(Check next) {
 			return file -> {
 				verify(file);
@@ -98,26 +103,31 @@ public final class BinaryCache {
 	 * @param fallback    creates a per-build temporary file if the cache is disabled or unavailable; the caller
 	 *                    is responsible for deleting that file
 	 * @param writer      writes the executable
-	 * @param checksum    verifies both per-build and cached copies before use
-	 * @param launcher    verifies that a cache candidate is usable through the build's launcher, after its checksum
+	 * @param checksum     checks the executable without running it; applies to cached files and to a per-build
+	 *                     temporary file
+	 * @param versionCheck checks a file that passed {@code checksum} by running it through the build's launcher, see
+	 *                     {@link #populate}; not run on a per-build temporary file, as before the cache
 	 * @return the executable, marked executable
 	 */
 	public static FilePath obtain(FilePath temp, TaskListener listener, String displayName, String key, String filename,
-			TempFileFactory fallback, Writer writer, Check checksum, Check launcher) throws IOException, InterruptedException {
+			TempFileFactory fallback, Writer writer, Check checksum, Check versionCheck) throws IOException, InterruptedException {
 		FilePath root = isEnabled() ? cacheRoot(temp) : null;
 		if (root == null) {
 			FilePath file = fallback.create();
+			boolean written = false;
 			try {
 				writer.writeTo(file);
 				file.chmod(0755);
 				checksum.verify(file);
-				return file;
-			} catch (IOException | InterruptedException | RuntimeException | Error e) {
-				deleteTmp(file, e, listener);
-				throw e;
+				written = true;
+			} finally {
+				if (!written) {
+					file.delete();
+				}
 			}
+			return file;
 		}
-		Result result = populate(root.child(key), filename, writer, checksum.then(launcher), listener);
+		Result result = populate(root.child(key), filename, writer, checksum.then(versionCheck), listener);
 		if (result.hit()) {
 			listener.getLogger().println("[on-monit] Using cached " + displayName + " from " + result.file().getRemote());
 		} else {
@@ -147,6 +157,8 @@ public final class BinaryCache {
 		return root.child("caches").child("opentelemetry-agent-metrics");
 	}
 
+	private static final int WINDOWS_MAX_PATH = 260;
+
 	/** Prefix of {@link #populate}'s temporary files; {@link File#createTempFile} adds a random number to it. */
 	static final String TMP_PREFIX = "new";
 
@@ -154,9 +166,19 @@ public final class BinaryCache {
 	static final String TMP_SUFFIX = ".tmp";
 
 	/**
-	 * Returns the cache entry after it passes the check. A fresh file is checked before it is
-	 * moved into place atomically. If the move retains an existing file, that file must pass
-	 * the check before it is returned.
+	 * Returns {@code keyDir/filename} once it passed {@code check}. If it does not exist yet, or fails {@code check},
+	 * it is written with {@code writer} first: to a new uniquely named temporary file in {@code keyDir}, with the
+	 * {@code .exe} extension of {@code filename} if it has one, so that it can be run there (Windows runs only
+	 * {@code .exe} files), and then moved into place atomically. It is moved into place only once it passed
+	 * {@code check}, replacing a file that failed it; otherwise nothing is cached and the exception of {@code check} is
+	 * thrown. If the move keeps a file that is already there, that file has to pass {@code check} before it is
+	 * returned. Safe against concurrent populates of the same file, also from different JVMs.
+	 * <p>
+	 * The temporary file is not put in a directory of its own, and its name is short: Windows cannot start an
+	 * executable whose path is {@value #WINDOWS_MAX_PATH} characters or longer ({@code CreateProcess} then fails as if
+	 * the file did not exist), and the agent root, the cache key and the file name already make a long path.
+	 *
+	 * @param listener for messages, such as when a cached file fails {@code check} and is replaced
 	 */
 	public static Result populate(FilePath keyDir, String filename, Writer writer, Check check, TaskListener listener)
 			throws IOException, InterruptedException {
@@ -171,7 +193,6 @@ public final class BinaryCache {
 		}
 		keyDir.mkdirs();
 		boolean exe = filename.toLowerCase(Locale.ROOT).endsWith(".exe");
-		// The launcher needs .exe on Windows. Keep the temporary name short to limit path length.
 		FilePath tmp = keyDir.createTempFile(TMP_PREFIX, exe ? TMP_SUFFIX + ".exe" : TMP_SUFFIX);
 		Throwable failure = null;
 		try {

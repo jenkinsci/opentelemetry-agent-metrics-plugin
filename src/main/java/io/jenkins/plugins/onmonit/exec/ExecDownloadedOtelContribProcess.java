@@ -32,7 +32,7 @@ public class ExecDownloadedOtelContribProcess extends ExecRemoteOtelContribProce
 			FilePath executableFile = BinaryCache.obtain(temp, listener, "otelcol-contrib", BinaryCache.sha256Hex(url),
 					filename, this::createTempExecutableFile, BinaryCache.download(channel, url),
 					ReleaseChecks.forExecutable(filename, origin),
-					new VersionCheck(launcherProvider, listener, filename + " " + origin,
+					new VersionCheck(launcherProvider, listener, "otelcol-contrib " + origin,
 							ExecRemoteOtelContribProcessFactory.REQUIRED_VERSION));
 			return new ArgumentListBuilder(executableFile.getRemote());
 		} catch (InterruptedException e) {
