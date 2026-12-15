@@ -151,6 +151,7 @@ These executables are available for download on
 Use the exact upstream release executables for downloads and controller uploads. A custom build is rejected by
 default even if it reports the required version. To use a trusted custom build, install it on the agents' `PATH`.
 If that is not possible, the controller-only checksum opt-out below is available, but removes the integrity check.
+Executables on the `PATH`, including custom builds, must report the exact version required by this plugin.
 
 #### Example
 
@@ -191,7 +192,8 @@ first build on that agent instead of by every build. The build log shows either
   their release and platform before caching, on every cache hit, and before a per-build copy is used. The digest
   is independent of the configured source. Cache candidates that pass the digest check also run `--version`
   through the build's launcher to confirm they are runnable there. An unusable cache entry is replaced only by a
-  verified copy; if the source fails, the plugin tries the next source. The agent's `PATH` source is unchanged.
+  verified copy; if the source fails, the plugin tries the next source. Executables on the agent's `PATH` are only
+  checked with `--version`, not against a checksum.
 * **Concurrency:** a file is written to a uniquely named temporary file next to its final place, checked there, and
   atomically moved into place, so concurrent builds on the same agent are safe and a file under its final name is always
   complete.
