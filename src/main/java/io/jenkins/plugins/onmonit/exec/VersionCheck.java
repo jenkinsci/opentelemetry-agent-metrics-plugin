@@ -52,7 +52,8 @@ final class VersionCheck implements BinaryCache.Check {
 		ByteArrayOutputStream out = new ByteArrayOutputStream();
 		Proc proc;
 		try {
-			proc = launcher.launch().cmds(file.getRemote(), "--version").quiet(true).stdout(out).stderr(out).start();
+			proc = InterruptibleLaunch.start(
+					launcher.launch().cmds(file.getRemote(), "--version").quiet(true).stdout(out).stderr(out));
 		} catch (IOException e) {
 			// For example a file that is not an executable on Windows.
 			throw new IOException(executable + " does not work: `--version` could not be run: " + e.getMessage(), e);
