@@ -40,6 +40,24 @@ class DefaultPortLockTest {
         DefaultPortLock.acquire(file, Duration.ofSeconds(5)).close();
     }
 
+    @Test
+    void lockFileIsTheSameForAJvmWithAnotherTmpdir() throws Exception {
+        String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        Processes.Completed other = Processes.run(
+                Duration.ofMinutes(1),
+                List.of(
+                        java,
+                        "-Djava.io.tmpdir=" + tmp,
+                        "-cp",
+                        testClasses().toString(),
+                        DefaultPortLock.Probe.class.getName(),
+                        "path"));
+
+        assertThat(other.exitCode()).isZero();
+        // endsWith: the JVM may print a JAVA_TOOL_OPTIONS notice first
+        assertThat(other.output()).endsWith(DefaultPortLock.FILE.toString());
+    }
+
     private static int tryInOtherJvm(Path file) throws Exception {
         return Processes.run(Duration.ofMinutes(1), otherJvm(file, "try").command())
                 .exitCode();
@@ -48,12 +66,15 @@ class DefaultPortLockTest {
     /** Runs {@link DefaultPortLock.Probe} with only the test-classes directory on the class path. */
     private static ProcessBuilder otherJvm(Path file, String mode) throws Exception {
         String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
-        Path classes = Path.of(DefaultPortLock.Probe.class
+        return new ProcessBuilder(List.of(
+                java, "-cp", testClasses().toString(), DefaultPortLock.Probe.class.getName(), mode, file.toString()));
+    }
+
+    private static Path testClasses() throws Exception {
+        return Path.of(DefaultPortLock.Probe.class
                 .getProtectionDomain()
                 .getCodeSource()
                 .getLocation()
                 .toURI());
-        return new ProcessBuilder(
-                List.of(java, "-cp", classes.toString(), DefaultPortLock.Probe.class.getName(), mode, file.toString()));
     }
 }

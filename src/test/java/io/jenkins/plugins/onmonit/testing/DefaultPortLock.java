@@ -3,6 +3,7 @@ package io.jenkins.plugins.onmonit.testing;
 import java.io.IOException;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.Duration;
@@ -18,15 +19,17 @@ import org.junit.jupiter.api.extension.ExtensionContext;
  *
  * <p>The plugin picks a port by binding and closing it, and serializes that only within one controller. Two test runs
  * at once (e.g. parallel worktrees) can therefore both pick 9100, and one stand-in then fails with
- * {@code BindException}. The lock is an OS file lock in {@code java.io.tmpdir}, held for the whole class; the OS drops
- * it when the JVM exits, however it exits, so a crashed run leaves no stale lock.
+ * {@code BindException}. The lock is an OS file lock on {@code ~/.cache/onmonit-tests/default-ports.lock}, held for
+ * the whole class; the OS drops it when the JVM exits, however it exits, so a crashed run leaves no stale lock. The
+ * path comes from {@code user.home}, not {@code java.io.tmpdir}: the plugin POM points that at each checkout's
+ * {@code target/tmp}, so runs in different checkouts would each lock their own file.
  */
 public final class DefaultPortLock implements BeforeAllCallback, AfterAllCallback {
 
     /** Exit code of {@code main("try", file)} when another process holds the lock. */
     static final int BUSY = 3;
 
-    static final Path FILE = Path.of(System.getProperty("java.io.tmpdir"), "onmonit-test-default-ports.lock");
+    static final Path FILE = Probe.defaultFile();
     private static final Duration TIMEOUT = Duration.ofMinutes(30);
     private static final ExtensionContext.Namespace NS = ExtensionContext.Namespace.create(DefaultPortLock.class);
 
@@ -45,6 +48,7 @@ public final class DefaultPortLock implements BeforeAllCallback, AfterAllCallbac
 
     /** Waits up to {@code timeout} for the lock on {@code file}. */
     static Held acquire(Path file, Duration timeout) throws IOException, InterruptedException {
+        Files.createDirectories(file.getParent());
         FileChannel channel = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
         try {
             Instant deadline = Instant.now().plus(timeout);
@@ -77,6 +81,7 @@ public final class DefaultPortLock implements BeforeAllCallback, AfterAllCallbac
     /**
      * For tests, run in another JVM; exits {@link #BUSY} if another process holds the lock on {@code file}. Otherwise
      * {@code try <file>} exits 0, and {@code hold <file>} writes {@code L} to stdout and holds the lock until killed.
+     * {@code path} writes {@link #defaultFile()} to stdout and takes no lock.
      *
      * <p>Uses only the JDK (unlike the enclosing extension, which needs JUnit to load), so the other JVM needs just the
      * test-classes directory on its class path. The full test class path is longer than Windows allows on a command
@@ -85,7 +90,16 @@ public final class DefaultPortLock implements BeforeAllCallback, AfterAllCallbac
     public static final class Probe {
         private Probe() {}
 
+        /** The lock file shared by every test run of this user, whatever the checkout. */
+        static Path defaultFile() {
+            return Path.of(System.getProperty("user.home"), ".cache", "onmonit-tests", "default-ports.lock");
+        }
+
         public static void main(String[] args) throws Exception {
+            if (args[0].equals("path")) {
+                System.out.print(defaultFile());
+                return;
+            }
             Path file = Path.of(args[1]);
             try (FileChannel channel = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE)) {
                 FileLock lock = channel.tryLock();
