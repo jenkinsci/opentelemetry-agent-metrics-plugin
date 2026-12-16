@@ -13,6 +13,7 @@ import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
+import java.util.List;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream;
@@ -57,9 +58,8 @@ public final class RealBinaries {
         String archive = "otelcol-contrib_" + v + "_" + osName + "_" + arch + ".tar.gz";
         String base =
                 "https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v" + v + "/";
-        String sums =
-                "opentelemetry-collector-releases_otelcol-contrib_" + (windows ? "windows_" : "") + "checksums.txt";
-        Path tgz = download(base, archive, sums, "otelcol-contrib-" + v + "-" + sums);
+        // Recent releases give each archive its own checksum file, holding only the hash.
+        Path tgz = download(base, archive, archive + ".sha256", archive + ".sha256");
         extract(tgz, windows ? "otelcol-contrib.exe" : "otelcol-contrib", root.resolve(filename));
     }
 
@@ -122,9 +122,19 @@ public final class RealBinaries {
         return cached;
     }
 
-    /** The hex SHA-256 listed for {@code asset} in a {@code <sha256>  <name>} checksum file. */
+    /**
+     * The hex SHA-256 listed for {@code asset} in a {@code <sha256>  <name>} checksum file, or the only hash in a
+     * per-asset checksum file.
+     */
     static String expectedSha256(Path checksums, String asset) throws IOException {
-        for (String line : Files.readAllLines(checksums, StandardCharsets.UTF_8)) {
+        List<String> lines = Files.readAllLines(checksums, StandardCharsets.UTF_8).stream()
+                .map(String::trim)
+                .filter(line -> !line.isEmpty())
+                .toList();
+        if (lines.size() == 1 && lines.get(0).matches("[0-9a-fA-F]{64}")) {
+            return lines.get(0);
+        }
+        for (String line : lines) {
             String[] parts = line.trim().split("\\s+");
             if (parts.length == 2 && asset.equals(parts[1].startsWith("*") ? parts[1].substring(1) : parts[1])) {
                 return parts[0];
