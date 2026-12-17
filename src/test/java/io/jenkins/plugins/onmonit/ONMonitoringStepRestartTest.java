@@ -108,6 +108,7 @@ class ONMonitoringStepRestartTest {
     private Path markerDir;
     private AutoCloseable standInPins;
 
+
     /** The stand-ins that were running when the controller went down. */
     private List<Marker> beforeRestart;
 
@@ -414,6 +415,107 @@ class ONMonitoringStepRestartTest {
             j.assertLogNotContains("Failed to start", run);
         });
     }
+
+
+    @Test
+    void disconnectedAgentDoesNotFailSuccessfulBuild() throws Throwable {
+        sessions.then(j -> {
+            WorkflowJob job = job(j, onAgent(options(), HOLD));
+            WorkflowRun run = hold(j, job);
+
+            List<Marker> markers = awaitMarkers(2);
+            assertAlive(markers);
+
+            Computer computer = agent(j).toComputer();
+            assertThat(computer).isNotNull();
+
+            // Disconnect the agent while the Pipeline body is held.
+            computer.disconnect().get(30, TimeUnit.SECONDS);
+            Awaitility.await()
+                    .atMost(Duration.ofSeconds(30))
+                    .until(() -> computer.getChannel() == null);
+            // Let the body finish after the disconnect.
+            releaseHold();
+
+            j.assertBuildStatusSuccess(j.waitForCompletion(run));
+            j.assertLogContains("WARNING", run);
+            j.assertLogNotContains(Messages.ONMonitoringStep_Stopped(), run);
+        });
+    }
+
+
+    @Test
+    void reconnectedAgentStillStopsProcessesWhenConfigDeletionFails() throws Throwable {
+        sessions.then(j -> {
+            WorkflowJob job = job(j, onAgent(options(), HOLD));
+            WorkflowRun run = hold(j, job);
+
+            List<Marker> markers = awaitMarkers(2);
+            assertAlive(markers);
+
+            Computer computer = agent(j).toComputer();
+            assertThat(computer).isNotNull();
+
+            // Hold the next inbound-agent reconnection.
+            HeldReconnect.hold();
+
+            // Disconnect while the Pipeline body is held.
+            computer.disconnect().get(30, TimeUnit.SECONDS);
+
+            Awaitility.await()
+                    .atMost(Duration.ofSeconds(30))
+                    .until(() -> computer.getChannel() == null);
+
+            // Wait until the new connection is held.
+            HeldReconnect.awaitHeld();
+
+            // Allow the agent to reconnect.
+            HeldReconnect.release();
+
+            Awaitility.await()
+                    .atMost(Duration.ofSeconds(30))
+                    .until(() -> computer.getChannel() != null);
+
+            // Finish the Pipeline body after reconnection.
+            releaseHold();
+
+            j.assertBuildStatusSuccess(j.waitForCompletion(run));
+
+            // Config deletion may fail on the old channel, but processes
+            // must still be stopped using the reconnected agent.
+            j.assertLogContains(
+                    Messages.ONMonitoringStep_CouldNotDeleteCollectorConfig(), run);
+            j.assertLogContains(Messages.ONMonitoringStep_Stopped(), run);
+
+            awaitDead(markers, DEAD);
+        });
+    }
+
+
+    @Test
+    void removedAgentDoesNotFailSuccessfulBuild() throws Throwable {
+        sessions.then(j -> {
+            WorkflowJob job = job(j, onAgent(options(), HOLD));
+            WorkflowRun run = hold(j, job);
+
+            List<Marker> markers = awaitMarkers(2);
+            assertAlive(markers);
+
+            // Remove the agent completely while the Pipeline body is held.
+            Node remoteAgent = agent(j);
+            j.jenkins.removeNode(remoteAgent);
+
+            assertThat(j.jenkins.getNode(AGENT)).isNull();
+
+            // Let the Pipeline body finish after agent removal.
+            releaseHold();
+
+            j.assertBuildStatusSuccess(j.waitForCompletion(run));
+            j.assertLogContains("WARNING", run);
+            j.assertLogNotContains(Messages.ONMonitoringStep_Stopped(), run);
+        });
+    }
+
 
     /** The config file the collector among {@code markers} was started with. */
     private static Path collectorConfig(List<Marker> markers) {

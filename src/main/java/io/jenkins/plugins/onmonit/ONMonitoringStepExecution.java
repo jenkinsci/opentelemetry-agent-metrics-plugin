@@ -75,6 +75,9 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 
 	private String ocCookie;
 
+	@CheckForNull
+	private String nodeName;
+
 	private static final Logger LOGGER = Logger.getLogger(ONMonitoringStepExecution.class.getName());
 
 	/** How often to retry starting node_exporter on another port after its port was taken. */
@@ -444,7 +447,7 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 		synchronized (flags) {
 			bodyEnded = true;
 		}
-		cleanUp();
+		cleanUpAtBodyEnd(null);
 	}
 
 	/**
@@ -574,7 +577,7 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 		}
 		Throwable cleanUpFailure = null;
 		try {
-			cleanUp(launcher);
+			cleanUpAtBodyEnd(launcher);
 		} catch (Throwable t) {
 			cleanUpFailure = t;
 		}
@@ -733,6 +736,9 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 			throw new NullPointerException("build is null");
 		}
 		EnvVars environment = getEnvironment();
+		if (nodeName == null) {
+			nodeName = environment.get("NODE_NAME");
+		}
 		OtlpExporterSettings otlp = OtlpExporterSettings.resolve(environment);
 		printOtlpWarnings(listener, otlp);
 		OtlpHeaders.LaunchHeaders headers = new OtlpHeaders.LaunchHeaders(otlp.headers());
@@ -856,6 +862,39 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 		listener.getLogger().println(Messages.ONMonitoringStep_Stopped());
 	}
 
+	private void cleanUpAtBodyEnd(@CheckForNull Launcher launcher) throws Exception {
+		if (isAgentUnavailable()) {
+			getListener().getLogger().println(
+					Messages.ONMonitoringStep_AgentUnavailable(nodeName));
+			return;
+		}
+
+		try {
+			cleanUp(launcher);
+		} catch (ExecRemoteOtelContribProcess.ConfigDeletionException e) {
+			getListener().getLogger().println(
+					Messages.ONMonitoringStep_CouldNotDeleteCollectorConfig());
+			getListener().getLogger().println(Messages.ONMonitoringStep_Stopped());
+		}
+	}
+
+
+	private boolean isAgentUnavailable() {
+		if (!launchCollector || StringUtils.isBlank(nodeName)) {
+			return false;
+		}
+
+		Jenkins jenkins = Jenkins.get();
+		Computer computer = jenkins.getComputer(nodeName);
+
+		// Jenkins' built-in node is represented by Jenkins itself.
+		if (computer == null && nodeName.equals(jenkins.getSelfLabel().getName())) {
+			computer = jenkins.toComputer();
+		}
+
+		return computer == null || computer.getChannel() == null;
+	}
+
 	/** The workspace's temporary directory, in which the collector's config lies. */
 	@CheckForNull
 	private FilePath workspaceTempDir() throws IOException, InterruptedException {
@@ -964,19 +1003,29 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 	 * metrics must not fail at the end for that. The kills before it need no more than a launcher, which is then one
 	 * that does nothing.
 	 */
-	private void deleteConfigByCookie(@CheckForNull TempDirLookup lookup) throws IOException, InterruptedException {
+	private void deleteConfigByCookie(@CheckForNull TempDirLookup lookup)
+			throws IOException, InterruptedException {
 		if (lookup == null) {
 			return;
 		}
+
 		FilePath tmpDir;
 		try {
 			tmpDir = lookup.get();
 		} catch (IOException e) {
-			LOGGER.log(Level.WARNING, "Could not look up the workspace to delete the onMonit collector config", e);
+			LOGGER.log(
+					Level.WARNING,
+					"Could not look up the workspace to delete the onMonit collector config",
+					e);
 			return;
 		}
+
 		if (tmpDir != null) {
-			tmpDir.child(ExecRemoteOtelContribProcess.configFileName(ocCookie)).delete();
+			try {
+				tmpDir.child(ExecRemoteOtelContribProcess.configFileName(ocCookie)).delete();
+			} catch (IOException | RuntimeException e) {
+				throw new ExecRemoteOtelContribProcess.ConfigDeletionException(e);
+			}
 		}
 	}
 
