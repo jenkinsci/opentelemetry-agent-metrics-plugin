@@ -160,7 +160,7 @@ public class ExecRemoteOtelContribProcess implements RemoteOtelContribProcess {
 	protected FilePath createTempExecutableFile() throws IOException, InterruptedException {
 		FilePath result;
 		if ("win".equals(info.getOs())) {
-			result = this.temp.createTempFile("otelcol-contrib", "exe");
+			result = this.temp.createTempFile("otelcol-contrib", ".exe");
 		} else {
 			result = this.temp.createTempFile("otelcol-contrib", "");
 		}

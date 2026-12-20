@@ -132,7 +132,7 @@ public class ExecRemoteNodeExporterProcess implements RemoteNodeExporterProcess 
 	protected FilePath createTempExecutableFile() throws IOException, InterruptedException {
 		FilePath result;
 		if ("win".equals(info.getOs())) {
-			result = this.temp.createTempFile(getExecutableName(), "exe");
+			result = this.temp.createTempFile(getExecutableName(), ".exe");
 		} else {
 			result = this.temp.createTempFile(getExecutableName(), "");
 		}
