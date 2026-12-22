@@ -26,10 +26,6 @@ public class DownloadOnSlaveCallable extends MasterToSlaveCallable<Void, Throwab
 
 	private int readTimeoutMillis;
 
-	public DownloadOnSlaveCallable(String url, String localPath) {
-		this(url, localPath, 30_000, 300_000);
-	}
-
 	public DownloadOnSlaveCallable(String url, String localPath, int connectTimeoutMillis, int readTimeoutMillis) {
 		this.url = url;
 		this.localPath = localPath;
