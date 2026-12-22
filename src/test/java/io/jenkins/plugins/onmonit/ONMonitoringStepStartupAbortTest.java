@@ -113,12 +113,10 @@ class ONMonitoringStepStartupAbortTest {
         // launch has surely completed, so that the abort comes while the probe runs: an abort while it is being
         // launched reaches the probe in another form, see ExecRemoteProcessFactoryTest.
         Path exporter = bin.resolve("node_exporter");
-        Files.writeString(
-                exporter,
-                "#!/bin/sh\n"
-                        + "PATH=/usr/bin:/bin\n"
-                        + "if [ \"$1\" = \"--version\" ]; then sleep 2; touch '" + probing + "'; exec sleep 60; fi\n"
-                        + "exit 1\n");
+        Files.writeString(exporter, "#!/bin/sh\n"
+                + "PATH=/usr/bin:/bin\n"
+                + "if [ \"$1\" = \"--version\" ]; then sleep 2; touch '" + probing + "'; exec sleep 60; fi\n"
+                + "exit 1\n");
         Files.setPosixFilePermissions(exporter, PosixFilePermissions.fromString("rwxr-xr-x"));
         TestAgents.agent(j, "t", bin, markerDir);
         WorkflowRun run = job(j, "onMonit { echo 'inside' }").scheduleBuild2(0).waitForStart();
@@ -165,11 +163,9 @@ class ONMonitoringStepStartupAbortTest {
         });
         server.start();
         try {
-            ONMonitConfig.get()
-                    .setDownloadBaseUrl(Loopback.httpUrl(server.getAddress().getPort()));
+            ONMonitConfig.get().setDownloadBaseUrl(Loopback.httpUrl(server.getAddress().getPort()));
             TestAgents.agent(j, "t", TestAgents.emptyDir(tmp), markerDir);
-            WorkflowRun run =
-                    job(j, "onMonit { echo 'inside' }").scheduleBuild2(0).waitForStart();
+            WorkflowRun run = job(j, "onMonit { echo 'inside' }").scheduleBuild2(0).waitForStart();
             try {
                 assertThat(requested.await(1, TimeUnit.MINUTES))
                         .as("node_exporter download requested")
@@ -218,8 +214,7 @@ class ONMonitoringStepStartupAbortTest {
         System.setProperty(BinaryCache.DOWNLOAD_CONNECT_TIMEOUT_PROPERTY, "1000");
         System.setProperty(BinaryCache.DOWNLOAD_READ_TIMEOUT_PROPERTY, "1000");
         try {
-            ONMonitConfig.get()
-                    .setDownloadBaseUrl(Loopback.httpUrl(server.getAddress().getPort()));
+            ONMonitConfig.get().setDownloadBaseUrl(Loopback.httpUrl(server.getAddress().getPort()));
             TestAgents.agent(j, "t", TestAgents.emptyDir(tmp), markerDir);
             WorkflowJob job = j.createProject(WorkflowJob.class, "p");
             job.setDefinition(new CpsFlowDefinition("node('t') {\n  onMonit { echo 'inside' }\n}", true));
@@ -262,8 +257,7 @@ class ONMonitoringStepStartupAbortTest {
         System.setProperty(BinaryCache.DOWNLOAD_CONNECT_TIMEOUT_PROPERTY, "1000");
         System.setProperty(BinaryCache.DOWNLOAD_READ_TIMEOUT_PROPERTY, "1000");
         try {
-            ONMonitConfig.get()
-                    .setDownloadBaseUrl(Loopback.httpUrl(server.getAddress().getPort()));
+            ONMonitConfig.get().setDownloadBaseUrl(Loopback.httpUrl(server.getAddress().getPort()));
             DumbSlave agent = TestAgents.agent(j, "t", TestAgents.emptyDir(tmp), markerDir);
             WorkflowJob job = j.createProject(WorkflowJob.class, "p");
             job.setDefinition(new CpsFlowDefinition("node('t') {\n  onMonit { echo 'inside' }\n}", true));
@@ -309,15 +303,13 @@ class ONMonitoringStepStartupAbortTest {
         System.setProperty(BinaryCache.DOWNLOAD_CONNECT_TIMEOUT_PROPERTY, "1000");
         System.setProperty(BinaryCache.DOWNLOAD_READ_TIMEOUT_PROPERTY, "1000");
         try {
-            ONMonitConfig.get()
-                    .setDownloadBaseUrl(Loopback.httpUrl(server.getAddress().getPort()));
+            ONMonitConfig.get().setDownloadBaseUrl(Loopback.httpUrl(server.getAddress().getPort()));
             TestAgents.agent(j, "t", TestAgents.emptyDir(tmp), markerDir);
             WorkflowJob job = j.createProject(WorkflowJob.class, "p");
             job.setDefinition(new CpsFlowDefinition(
                     "node('t') {\n  try {\n    onMonit { echo 'inside' }\n  } finally {\n    echo 'after'\n  }\n}",
                     true));
-            WorkflowRun run =
-                    j.assertBuildStatus(Result.FAILURE, job.scheduleBuild2(0).get());
+            WorkflowRun run = j.assertBuildStatus(Result.FAILURE, job.scheduleBuild2(0).get());
             j.assertLogContains("SocketTimeoutException", run);
             j.assertLogContains("after", run);
             j.assertLogNotContains("inside", run);
