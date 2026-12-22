@@ -200,6 +200,10 @@ first build on that agent instead of by every build. The build log shows either
   using `onMonit` runs on that agent; the next build populates it again.
 * **Off switch:** start the Jenkins **controller** JVM with `-Dio.jenkins.plugins.onmonit.cacheBinaries=false` to
   disable the cache and go back to a per-build copy in the workspace `@tmp` directory, which is not checked.
+* **Download timeouts:** set on the Jenkins **controller** JVM (not on agents) in milliseconds, where `0` means no
+  timeout:
+  * `-Dio.jenkins.plugins.onmonit.downloadConnectTimeoutMillis` (default: `30000`, 30 s)
+  * `-Dio.jenkins.plugins.onmonit.downloadReadTimeoutMillis` (default: `300000`, 5 min)
 
 ### (Optional) Using insecure http protocol
 
