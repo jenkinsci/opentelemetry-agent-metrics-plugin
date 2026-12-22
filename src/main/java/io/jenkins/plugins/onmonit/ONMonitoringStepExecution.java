@@ -3,6 +3,7 @@ package io.jenkins.plugins.onmonit;
 import edu.umd.cs.findbugs.annotations.CheckForNull;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
+import hudson.AbortException;
 import hudson.EnvVars;
 import hudson.model.Computer;
 import hudson.model.TaskListener;
@@ -201,11 +202,18 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 		// temporary directory a collector killed by its cookie has its config deleted.
 		Launcher launcher = null;
 		FilePath tmpDir = null;
-		try {
-			if (launchCollector) {
-				launcher = getLauncher();
-				tmpDir = fallbackTempDir();
+
+		if (launchCollector) {
+			// Outside the try: nothing has been launched yet, so there is nothing to clean up if this fails.
+			launcher = getLauncher();
+			if (launcher == null) {
+				throw new AbortException("onMonit must run inside a node block to start node_exporter and "
+						+ "otelcol-contrib. Use launchCollector: false to skip collector startup.");
 			}
+			tmpDir = fallbackTempDir();
+		}
+
+		try {
 			initRemoteProcesses();
 			addActionOnce();
 			// Check and start under the lock stop() sets the flag with, so a concurrent stop() either prevents the

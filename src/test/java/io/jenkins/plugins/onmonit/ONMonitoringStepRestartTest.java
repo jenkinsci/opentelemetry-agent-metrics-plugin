@@ -23,6 +23,7 @@ import io.jenkins.plugins.onmonit.testing.StandIn;
 import io.jenkins.plugins.onmonit.testing.StandIns;
 import io.jenkins.plugins.onmonit.testing.TestAgents;
 import io.jenkins.plugins.onmonit.util.AvailablePortRetriever;
+import io.jenkins.plugins.onmonit.util.StandInPins;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -105,6 +106,7 @@ class ONMonitoringStepRestartTest {
     Path tmp;
 
     private Path markerDir;
+    private AutoCloseable standInPins;
 
     /** The stand-ins that were running when the controller went down. */
     private List<Marker> beforeRestart;
@@ -115,14 +117,21 @@ class ONMonitoringStepRestartTest {
         markerDir = Files.createDirectories(tmp.resolve("markers"));
         TestAgents.deleteResourceRoot();
         HeldReconnect.reset();
+        standInPins = StandInPins.install();
     }
 
     @AfterEach
-    void tearDown() {
+    void tearDown() throws Exception {
         HeldReconnect.reset();
-        if (markerDir != null) {
-            StandIns.killAll(markerDir);
-            TestAgents.deleteResourceRoot();
+        try {
+            if (markerDir != null) {
+                StandIns.killAll(markerDir);
+                TestAgents.deleteResourceRoot();
+            }
+        } finally {
+            if (standInPins != null) {
+                standInPins.close();
+            }
         }
     }
 

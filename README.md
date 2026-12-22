@@ -148,7 +148,10 @@ These executables are available for download on
 * https://github.com/prometheus/node_exporter/releases
 * https://github.com/prometheus-community/windows_exporter/releases
 
-Be sure to use the exact versions required by this plugin!
+Use the exact upstream release executables for downloads and controller uploads. A custom build is rejected by
+default even if it reports the required version. To use a trusted custom build, install it on the agents' `PATH`.
+If that is not possible, the controller-only checksum opt-out below is available, but removes the integrity check.
+Executables on the `PATH`, including custom builds, must report the exact version required by this plugin.
 
 #### Example
 
@@ -182,15 +185,15 @@ first build on that agent instead of by every build. The build log shows either
   falls back to a per-build copy in the workspace `@tmp` directory, deleted at the end of the `onMonit` block.
 * **Keys:**
   * uploaded from the controller: the SHA-256 (hex) of the file under `$JENKINS_HOME/opentelemetry-agent-metrics/`.
-    Replacing a file there with a different one under the same name therefore uses a new cache entry.
+    Changing the file contents changes the cache key; a new cache entry still requires a matching release checksum.
   * downloaded: the SHA-256 (hex) of the full download URL (base URL + file name). Changing the base URL uses a new
-    cache entry; replacing the file served at the same URL does **not**, so clean the cache after doing that.
-* **Checks:** before caching an executable, the plugin runs it on the agent with `--version`, as it does for the
-  executables on the `PATH`. Only an executable that exits with status 0 and prints the version this plugin requires
-  is cached. Anything else, such as an HTML page that a proxy or mirror answered with, is not: the build log says what
-  `--version` printed (or why it could not run) and where the file came from (the download URL or the file on the
-  controller), and the plugin tries the next source, as when a download fails. A cached executable is checked the
-  same way before each use, and replaced if it fails, for example after it was damaged.
+    cache entry; the URL is not used to establish integrity.
+* **Checks:** downloaded and controller-uploaded executables are checked against the pinned SHA-256 digest for
+  their release and platform before caching, on every cache hit, and before a per-build copy is used. The digest
+  is independent of the configured source. Cache candidates that pass the digest check also run `--version`
+  through the build's launcher to confirm they are runnable there. An unusable cache entry is replaced only by a
+  verified copy; if the source fails, the plugin tries the next source. Executables on the agent's `PATH` are only
+  checked with `--version`, not against a checksum.
 * **Concurrency:** a file is written to a uniquely named temporary file next to its final place, checked there, and
   atomically moved into place, so concurrent builds on the same agent are safe and a file under its final name is always
   complete.
@@ -199,11 +202,12 @@ first build on that agent instead of by every build. The build log shows either
   `<agent root>/caches/opentelemetry-agent-metrics/` themselves when needed. It is safe to delete while no build
   using `onMonit` runs on that agent; the next build populates it again.
 * **Off switch:** start the Jenkins **controller** JVM with `-Dio.jenkins.plugins.onmonit.cacheBinaries=false` to
-  disable the cache and go back to a per-build copy in the workspace `@tmp` directory, which is not checked.
-* **Download timeouts:** set on the Jenkins **controller** JVM (not on agents) in milliseconds, where `0` means no
-  timeout:
+  disable the cache and use a per-build copy in the workspace `@tmp` directory. That copy is still checksum-verified.
+* **Download timeouts:** set on the Jenkins **controller** JVM (not on agents) in milliseconds, where `0` means no timeout:
   * `-Dio.jenkins.plugins.onmonit.downloadConnectTimeoutMillis` (default: `30000`, 30 s)
   * `-Dio.jenkins.plugins.onmonit.downloadReadTimeoutMillis` (default: `300000`, 5 min)
+* **Checksum opt-out:** `-Dio.jenkins.plugins.onmonit.verifyChecksums=false` on the **controller** disables only
+  the SHA-256 check. Caching and its launcher check are unchanged. Only use this for sources you trust.
 
 ### (Optional) Using insecure http protocol
 

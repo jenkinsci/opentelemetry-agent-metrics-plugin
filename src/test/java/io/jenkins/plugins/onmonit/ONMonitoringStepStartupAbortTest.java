@@ -23,6 +23,7 @@ import io.jenkins.plugins.onmonit.testing.TestAgents;
 import io.jenkins.plugins.onmonit.util.BinaryCache;
 import io.jenkins.plugins.onmonit.util.ComputerInfo;
 import io.jenkins.plugins.onmonit.util.RemoteComputerInfoRetriever;
+import io.jenkins.plugins.onmonit.util.StandInPins;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetAddress;
@@ -80,19 +81,27 @@ class ONMonitoringStepStartupAbortTest {
     Path tmp;
 
     private Path markerDir;
+    private AutoCloseable standInPins;
 
     @BeforeEach
     void setUp() throws Exception {
         assumeTrue(StandIns.supported());
         markerDir = Files.createDirectories(tmp.resolve("markers"));
         TestAgents.deleteResourceRoot();
+        standInPins = StandInPins.install();
     }
 
     @AfterEach
-    void tearDown() {
-        if (markerDir != null) {
-            StandIns.killAll(markerDir);
-            TestAgents.deleteResourceRoot();
+    void tearDown() throws Exception {
+        try {
+            if (markerDir != null) {
+                StandIns.killAll(markerDir);
+                TestAgents.deleteResourceRoot();
+            }
+        } finally {
+            if (standInPins != null) {
+                standInPins.close();
+            }
         }
     }
 

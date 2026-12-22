@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import hudson.FilePath;
 import hudson.model.TaskListener;
 import hudson.util.StreamTaskListener;
+import io.jenkins.plugins.onmonit.ResourceUtil;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -214,6 +215,119 @@ class BinaryCacheTest {
                 .hasMessage("does not work: <html> again");
         assertThat(tool).hasContent("<html>");
         assertThat(names(dir)).containsExactly("tool");
+    }
+
+    @Test
+    void checksumCheckRejectsDifferentBytesBeforeCaching() throws Exception {
+        FilePath dir = new FilePath(tmp.resolve("key").toFile());
+        var check = BinaryCache.matchingSha256(
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "fixture");
+        assertThatThrownBy(() -> BinaryCache.populate(dir, "fixture", content("abd"), check, TaskListener.NULL))
+                .isInstanceOf(IOException.class)
+                .hasMessageContaining("SHA-256 mismatch for fixture");
+        assertThat(names(tmp.resolve("key"))).isEmpty();
+
+        assertThat(BinaryCache.populate(dir, "fixture", content("abc"), check, TaskListener.NULL).hit())
+                .isFalse();
+        assertThat(BinaryCache.populate(dir, "fixture", f -> {
+                    throw new AssertionError("must not transfer on a valid hit");
+                }, check, TaskListener.NULL).hit())
+                .isTrue();
+    }
+
+    @Test
+    void rejectedDestinationIsNotReturnedWhenTheMoveCannotReplaceIt() throws Exception {
+        Path dir = Files.createDirectories(tmp.resolve("key"));
+        Path destination = Files.createDirectory(dir.resolve("fixture"));
+        Files.writeString(destination.resolve("keep"), "existing directory");
+        var checksum = BinaryCache.matchingSha256(
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "fixture");
+        BinaryCache.Check check = file -> {
+            if (file.isDirectory()) {
+                throw new IOException("not a regular file");
+            }
+            checksum.verify(file);
+        };
+
+        assertThatThrownBy(() -> BinaryCache.populate(
+                        new FilePath(dir.toFile()), "fixture", content("abc"), check, TaskListener.NULL))
+                .isInstanceOf(IOException.class)
+                .hasMessage("not a regular file");
+        assertThat(names(dir)).containsExactly("fixture");
+        assertThat(destination.resolve("keep")).hasContent("existing directory");
+    }
+
+    @Test
+    void badDigestDoesNotReachLauncher() throws Exception {
+        FilePath key = new FilePath(tmp.resolve("key").toFile());
+        var checksum = BinaryCache.matchingSha256(BinaryCache.sha256Hex("trusted"), "fixture");
+        var check = checksum.then(file -> {
+            throw new AssertionError("bytes that did not pass the checksum must not reach the launcher");
+        });
+        assertThatThrownBy(() -> BinaryCache.populate(key, "fixture", content("different"), check, TaskListener.NULL))
+                .isInstanceOf(IOException.class)
+                .hasMessageContaining("SHA-256 mismatch");
+        assertThat(names(tmp.resolve("key"))).isEmpty();
+    }
+
+    @Test
+    void perBuildCopyWithoutCacheRejectsAndDeletesBadBytes() throws Exception {
+        String previous = System.setProperty(BinaryCache.ENABLED_PROPERTY, "false");
+        try {
+            FilePath fallback = new FilePath(tmp.resolve("per-build").toFile());
+            var checksum = BinaryCache.matchingSha256(BinaryCache.sha256Hex("trusted"), "fixture");
+            assertThatThrownBy(() -> BinaryCache.obtain(new FilePath(tmp.toFile()), TaskListener.NULL,
+                    "fixture", "key", "fixture", () -> fallback, content("short"), checksum, ACCEPT))
+                    .isInstanceOf(IOException.class)
+                    .hasMessageContaining("SHA-256 mismatch");
+            assertThat(tmp.resolve("per-build")).doesNotExist();
+        } finally {
+            if (previous == null) {
+                System.clearProperty(BinaryCache.ENABLED_PROPERTY);
+            } else {
+                System.setProperty(BinaryCache.ENABLED_PROPERTY, previous);
+            }
+        }
+    }
+
+    @Test
+    void checksumOptOutIsSeparateFromLauncherCheck() throws Exception {
+        String previous = System.setProperty(ReleaseChecks.ENABLED_PROPERTY, "false");
+        try {
+            FilePath key = new FilePath(tmp.resolve("key").toFile());
+            var check = ReleaseChecks.forExecutable("custom", "test source").then(REJECT_ALL);
+            assertThatThrownBy(() -> BinaryCache.populate(key, "custom", content("custom"), check, TaskListener.NULL))
+                    .isInstanceOf(IOException.class)
+                    .hasMessage("does not work: custom");
+            assertThat(names(tmp.resolve("key"))).isEmpty();
+        } finally {
+            if (previous == null) {
+                System.clearProperty(ReleaseChecks.ENABLED_PROPERTY);
+            } else {
+                System.setProperty(ReleaseChecks.ENABLED_PROPERTY, previous);
+            }
+        }
+    }
+
+    @Test
+    void downloadMismatchSourceOmitsCredentialsAndQuery() {
+        assertThat(ReleaseChecks.downloadSource("https://user:pass@example.test:8443/mirror/tool?token=secret#fragment"))
+                .isEqualTo("downloaded from https://example.test:8443/mirror/tool");
+    }
+
+    @Test
+    void allSupportedExecutableNamesHavePins() throws Exception {
+        for (String os : List.of("linux", "darwin", "win")) {
+            for (boolean amd64 : List.of(true, false)) {
+                assertThat(ReleaseChecks.forExecutable(ResourceUtil.getNodeExporterFilename(os, amd64)))
+                        .isNotNull();
+                assertThat(ReleaseChecks.forExecutable(ResourceUtil.getOtelFilename(os, amd64)))
+                        .isNotNull();
+            }
+        }
+        assertThatThrownBy(() -> ReleaseChecks.forExecutable("unknown"))
+                .isInstanceOf(IOException.class)
+                .hasMessageContaining("No pinned SHA-256");
     }
 
     @Test

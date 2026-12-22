@@ -9,6 +9,7 @@ import io.jenkins.plugins.onmonit.ONMonitConfig;
 import io.jenkins.plugins.onmonit.ResourceUtil;
 import io.jenkins.plugins.onmonit.util.BinaryCache;
 import io.jenkins.plugins.onmonit.util.ComputerInfo;
+import io.jenkins.plugins.onmonit.util.ReleaseChecks;
 
 import java.io.IOException;
 
@@ -22,6 +23,7 @@ public class ExecDownloadedNodeExporterProcess extends ExecRemoteNodeExporterPro
 	protected ArgumentListBuilder getCmd() throws IOException, InterruptedException {
 		String filename = ResourceUtil.getNodeExporterFilename(info.getOs(), info.isAmd64());
 		String url = ONMonitConfig.get().getDownloadBaseUrl() + "/" + filename;
+		String origin = ReleaseChecks.downloadSource(url);
 		try {
 			VirtualChannel channel = launcherProvider.getLauncher().getChannel();
 			if (channel == null) {
@@ -29,7 +31,8 @@ public class ExecDownloadedNodeExporterProcess extends ExecRemoteNodeExporterPro
 			}
 			FilePath executableFile = BinaryCache.obtain(temp, listener, getExecutableName(), BinaryCache.sha256Hex(url),
 					filename, this::createTempExecutableFile, BinaryCache.download(channel, url),
-					new VersionCheck(launcherProvider, listener, getExecutableName() + " downloaded from " + url,
+					ReleaseChecks.forExecutable(filename, origin),
+					new VersionCheck(launcherProvider, listener, getExecutableName() + " " + origin,
 							ExecRemoteNodeExporterProcessFactory.requiredVersion(info)));
 			return new ArgumentListBuilder(executableFile.getRemote());
 		} catch (InterruptedException e) {
