@@ -221,6 +221,7 @@ class ONMonitoringStepStartupAbortTest {
             WorkflowRun run = j.buildAndAssertSuccess(job);
             j.assertLogContains("inside", run);
             j.assertLogContains("(download node_exporter from web to remote machine)", run);
+            j.assertLogContains("SocketTimeoutException", run);
             j.assertLogContains("(uploaded node_exporter from master to remote machine)", run);
         } finally {
             restoreProperty(BinaryCache.DOWNLOAD_CONNECT_TIMEOUT_PROPERTY, prevConnect);
@@ -263,6 +264,7 @@ class ONMonitoringStepStartupAbortTest {
             job.setDefinition(new CpsFlowDefinition("node('t') {\n  onMonit { echo 'inside' }\n}", true));
             WorkflowRun run = j.buildAndAssertSuccess(job);
             j.assertLogContains("inside", run);
+            j.assertLogContains("SocketTimeoutException", run);
             j.assertLogContains("(uploaded node_exporter from master to remote machine)", run);
             Path cacheRoot = Path.of(agent.getRemoteFS(), "caches", "opentelemetry-agent-metrics");
             try (Stream<Path> files = Files.walk(cacheRoot)) {
