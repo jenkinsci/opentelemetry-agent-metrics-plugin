@@ -42,6 +42,18 @@ public final class BinaryCache {
 	/** System property (on the controller) to disable the cache; {@code false} restores the per-build copy. */
 	public static final String ENABLED_PROPERTY = "io.jenkins.plugins.onmonit.cacheBinaries";
 
+	/** System property (on the controller) for the download connect timeout in milliseconds. */
+	public static final String DOWNLOAD_CONNECT_TIMEOUT_PROPERTY =
+			"io.jenkins.plugins.onmonit.downloadConnectTimeoutMillis";
+
+	/** System property (on the controller) for the download read timeout in milliseconds. */
+	public static final String DOWNLOAD_READ_TIMEOUT_PROPERTY =
+			"io.jenkins.plugins.onmonit.downloadReadTimeoutMillis";
+
+	private static final int DEFAULT_DOWNLOAD_CONNECT_TIMEOUT_MILLIS = 30_000;
+
+	private static final int DEFAULT_DOWNLOAD_READ_TIMEOUT_MILLIS = 300_000;
+
 	private static final Map<Path, UploadKey> UPLOAD_KEYS = new ConcurrentHashMap<>();
 
 	private BinaryCache() {
@@ -234,9 +246,14 @@ public final class BinaryCache {
 
 	/** A {@link Writer} that downloads {@code url} on the agent at the other end of {@code channel}. */
 	public static Writer download(VirtualChannel channel, String url) {
+		int connectTimeoutMillis = SystemProperties.getInteger(
+				DOWNLOAD_CONNECT_TIMEOUT_PROPERTY, DEFAULT_DOWNLOAD_CONNECT_TIMEOUT_MILLIS);
+		int readTimeoutMillis = SystemProperties.getInteger(
+				DOWNLOAD_READ_TIMEOUT_PROPERTY, DEFAULT_DOWNLOAD_READ_TIMEOUT_MILLIS);
 		return target -> {
 			try {
-				channel.call(new DownloadOnSlaveCallable(url, target.getRemote()));
+				channel.call(new DownloadOnSlaveCallable(
+						url, target.getRemote(), connectTimeoutMillis, readTimeoutMillis));
 			} catch (IOException | InterruptedException | RuntimeException | Error e) {
 				throw e;
 			} catch (Throwable t) {

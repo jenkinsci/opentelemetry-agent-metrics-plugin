@@ -203,6 +203,9 @@ first build on that agent instead of by every build. The build log shows either
   using `onMonit` runs on that agent; the next build populates it again.
 * **Off switch:** start the Jenkins **controller** JVM with `-Dio.jenkins.plugins.onmonit.cacheBinaries=false` to
   disable the cache and use a per-build copy in the workspace `@tmp` directory. That copy is still checksum-verified.
+* **Download timeouts:** set on the Jenkins **controller** JVM (not on agents) in milliseconds, where `0` means no timeout:
+  * `-Dio.jenkins.plugins.onmonit.downloadConnectTimeoutMillis` (default: `30000`, 30 s)
+  * `-Dio.jenkins.plugins.onmonit.downloadReadTimeoutMillis` (default: `300000`, 5 min)
 * **Checksum opt-out:** `-Dio.jenkins.plugins.onmonit.verifyChecksums=false` on the **controller** disables only
   the SHA-256 check. Caching and its launcher check are unchanged. Only use this for sources you trust.
 
