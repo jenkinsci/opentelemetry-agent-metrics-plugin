@@ -1059,11 +1059,8 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 	 * metrics must not fail at the end for that. The kills before it need no more than a launcher, which is then one
 	 * that does nothing.
 	 */
-	private void deleteConfigByCookie(
-			@CheckForNull TempDirLookup lookup,
-			Launcher launcher,
-			TaskListener listener)
-			throws IOException, InterruptedException {
+	private void deleteConfigByCookie(@CheckForNull TempDirLookup lookup, Launcher launcher, TaskListener listener)
+			throws InterruptedException {
 		if (lookup == null) {
 			return;
 		}
