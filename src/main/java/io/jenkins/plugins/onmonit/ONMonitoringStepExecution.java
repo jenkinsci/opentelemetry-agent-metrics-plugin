@@ -927,14 +927,7 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 			return false;
 		}
 
-		Jenkins jenkins = Jenkins.get();
-		Computer computer = jenkins.getComputer(nodeName);
-
-		// Jenkins' built-in node is represented by Jenkins itself.
-		if (computer == null && nodeName.equals(jenkins.getSelfLabel().getName())) {
-			computer = jenkins.toComputer();
-		}
-
+		Computer computer = Jenkins.get().getComputer(nodeName);
 		VirtualChannel channel = computer != null ? computer.getChannel() : null;
 
 		// The computer may briefly return a channel that has already failed.
