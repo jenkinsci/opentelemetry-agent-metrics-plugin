@@ -266,7 +266,9 @@ class ExecRemoteOtelContribProcessTest {
             }
         };
         assertThat(executable[0]).exists();
-        assertThatThrownBy(() -> oc.stop(listener)).isInstanceOf(IOException.class);
+        Throwable failure = catchThrowable(() -> oc.stop(listener));
+        assertThat(failure).isNull();
+        assertThat(log()).contains("[on-monit] WARNING: Could not delete " + config + ":");
         assertThat(executable[0]).doesNotExist();
         assertThat(config).exists();
     }

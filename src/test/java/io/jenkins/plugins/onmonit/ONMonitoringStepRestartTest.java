@@ -443,9 +443,65 @@ class ONMonitoringStepRestartTest {
         });
     }
 
+    @Test
+    void disconnectedAgentPreservesBodyFailure() throws Throwable {
+        sessions.then(j -> {
+            WorkflowJob job = job(j, onAgent(options(), HOLD + "\nerror 'body failure'"));
+            WorkflowRun run = hold(j, job);
+
+            List<Marker> markers = awaitMarkers(2);
+            assertAlive(markers);
+
+            Computer computer = agent(j).toComputer();
+            assertThat(computer).isNotNull();
+
+            // Disconnect the agent while the Pipeline body is held.
+            computer.disconnect().get(30, TimeUnit.SECONDS);
+
+            Awaitility.await()
+                    .atMost(Duration.ofSeconds(30))
+                    .until(() -> computer.getChannel() == null);
+
+            // Let the body fail after the agent has disconnected.
+            releaseHold();
+
+            j.assertBuildStatus(Result.FAILURE, j.waitForCompletion(run));
+            j.assertLogContains("body failure", run);
+            j.assertLogContains(Messages.ONMonitoringStep_AgentUnavailable(AGENT), run);
+        });
+    }
 
     @Test
-    void reconnectedAgentStillStopsProcessesWhenConfigDeletionFails() throws Throwable {
+    void overridingNodeNameDoesNotSkipCleanup() throws Throwable {
+        sessions.then(j -> {
+            String script = "node('t') {\n"
+                    + "withEnv(['NODE_NAME=overridden']) {\n"
+                    + "onMonit" + options() + " {\n"
+                    + HOLD + "\n"
+                    + "}\n"
+                    + "}\n"
+                    + "}";
+
+            WorkflowRun run = hold(j, job(j, script));
+
+            List<Marker> markers = awaitMarkers(2);
+            assertAlive(markers);
+
+            // Finish the body while NODE_NAME is still overridden.
+            releaseHold();
+
+            j.assertBuildStatusSuccess(j.waitForCompletion(run));
+            j.assertLogContains(Messages.ONMonitoringStep_Stopped(), run);
+            j.assertLogNotContains("[on-monit] WARNING: Could not delete", run);
+            j.assertLogNotContains(Messages.ONMonitoringStep_AgentUnavailable(AGENT), run);
+
+            awaitDead(markers, DEAD);
+        });
+    }
+
+
+    @Test
+    void reconnectedAgentStopsProcessesAndDeletesConfig() throws Throwable {
         sessions.then(j -> {
             WorkflowJob job = job(j, onAgent(options(), HOLD));
             WorkflowRun run = hold(j, job);
@@ -481,13 +537,12 @@ class ONMonitoringStepRestartTest {
 
             j.assertBuildStatusSuccess(j.waitForCompletion(run));
 
-            // Config deletion may fail on the old channel, but processes
-            // must still be stopped using the reconnected agent.
-            j.assertLogContains(
-                    Messages.ONMonitoringStep_CouldNotDeleteCollectorConfig(), run);
+            // Both processes and the collector config must be cleaned up using the reconnected agent.
             j.assertLogContains(Messages.ONMonitoringStep_Stopped(), run);
+            j.assertLogNotContains("[on-monit] WARNING: Could not delete", run);
 
             awaitDead(markers, DEAD);
+            assertNoCollectorConfigLeft(markers);
         });
     }
 
@@ -511,7 +566,7 @@ class ONMonitoringStepRestartTest {
             releaseHold();
 
             j.assertBuildStatusSuccess(j.waitForCompletion(run));
-            j.assertLogContains("WARNING", run);
+            j.assertLogContains(Messages.ONMonitoringStep_AgentUnavailable(AGENT), run);
             j.assertLogNotContains(Messages.ONMonitoringStep_Stopped(), run);
         });
     }

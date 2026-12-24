@@ -196,18 +196,6 @@ public class ExecRemoteOtelContribProcess implements RemoteOtelContribProcess {
 		return result;
 	}
 
-	/**
-	 * Identifies a failure specifically related to deleting the collector config.
-	 */
-	public static final class ConfigDeletionException extends IOException {
-
-		private static final long serialVersionUID = 1L;
-
-		public ConfigDeletionException(Exception cause) {
-			super("Could not delete the temporary otel-contrib config", cause);
-		}
-	}
-
 	@Override
 	public void stop(TaskListener listener)
 			throws IOException, InterruptedException {
@@ -231,28 +219,24 @@ public class ExecRemoteOtelContribProcess implements RemoteOtelContribProcess {
 			failures.add(e);
 		}
 
+		// Try each delete independently, even if killing the process or another delete failed.
 		try {
-			temp.child(configTmpChild).delete();
+			TempFiles.delete(temp.child(configTmpChild), launcher, listener);
 		} catch (InterruptedException e) {
 			failures.add(e);
-		} catch (IOException | RuntimeException e) {
-			failures.add(new ConfigDeletionException(e));
 		}
 
 		if (executableTmpChild != null) {
-			delete(executableTmpChild, failures);
+			try {
+				TempFiles.delete(executableTmpChild, launcher, listener);
+			} catch (InterruptedException e) {
+				failures.add(e);
+			}
 		}
 
 		throwFirst(failures);
 	}
 
-	private static void delete(FilePath file, List<Exception> failures) {
-		try {
-			file.delete();
-		} catch (Exception e) {
-			failures.add(e);
-		}
-	}
 
 	/**
 	 * Throws the first of {@code failures}, if any, with the others added

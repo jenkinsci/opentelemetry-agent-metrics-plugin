@@ -11,6 +11,8 @@ import hudson.model.TaskListener;
 import io.jenkins.plugins.onmonit.exec.DelegatedNodeExporterProcessFactory;
 import io.jenkins.plugins.onmonit.exec.DelegatedOtelContribProcessFactory;
 import io.jenkins.plugins.onmonit.util.ComputerInfo;
+
+import java.io.IOException;
 import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -108,6 +110,32 @@ class ONMonitoringStepBodyEndTest {
                 HeldStop.release();
             }
             j.assertBuildStatusSuccess(j.waitForCompletion(run));
+        });
+    }
+
+    /**
+     * A process-kill failure while the agent is still connected must fail the step,
+     * rather than being treated as an agent disconnection.
+     */
+    @Test
+    void killFailureWhileAgentConnectedFailsBuild() throws Throwable {
+        sessions.then(j -> {
+            WorkflowJob job = job(j, "node {\n"
+                    + "onMonit { echo 'inside' }\n"
+                    + "echo 'after-onMonit'\n"
+                    + "}");
+
+            HeldStop.failOnStop();
+
+            WorkflowRun run = job.scheduleBuild2(0).waitForStart();
+
+            j.assertBuildStatus(Result.FAILURE, j.waitForCompletion(run));
+
+            String log = JenkinsRule.getLog(run);
+            assertThat(log)
+                    .contains("kill failed")
+                    .doesNotContain("after-onMonit")
+                    .doesNotContain("[on-monit] WARNING: Agent");
         });
     }
 
@@ -217,11 +245,12 @@ class ONMonitoringStepBodyEndTest {
         assertThat(factories).as("the fake must be the only " + type.getSimpleName()).containsExactly(fake);
     }
 
-    /** Makes the fake node_exporter's {@code stop()} wait until released, once armed. */
+    /** Makes the fake node_exporter's {@code stop()} wait or fail when explicitly armed. */
     static final class HeldStop {
 
         private static volatile CountDownLatch entered;
         private static volatile CountDownLatch release;
+        private static volatile boolean failOnStop;
 
         private HeldStop() {}
 
@@ -232,11 +261,16 @@ class ONMonitoringStepBodyEndTest {
             }
             entered = null;
             release = null;
+            failOnStop = false;
         }
 
         static void hold() {
             entered = new CountDownLatch(1);
             release = new CountDownLatch(1);
+        }
+
+        static void failOnStop() {
+            failOnStop = true;
         }
 
         static void awaitEntered() throws InterruptedException {
@@ -249,17 +283,19 @@ class ONMonitoringStepBodyEndTest {
             release.countDown();
         }
 
-        static void pass() throws InterruptedException {
+        static void pass() throws InterruptedException, IOException {
             CountDownLatch e = entered;
             CountDownLatch r = release;
-            if (e == null || r == null) {
-                return;
+            if (e != null && r != null) {
+                e.countDown();
+                r.await(2, TimeUnit.MINUTES);
             }
-            e.countDown();
-            r.await(2, TimeUnit.MINUTES);
+
+            if (failOnStop) {
+                throw new IOException("kill failed");
+            }
         }
     }
-
     private static final class FakeNodeExporterFactory extends RemoteNodeExporterProcessFactory {
 
         @Override
@@ -286,7 +322,7 @@ class ONMonitoringStepBodyEndTest {
                 public void start(TaskListener listener, int port) {}
 
                 @Override
-                public void stop(TaskListener listener) throws InterruptedException {
+                public void stop(TaskListener listener) throws IOException, InterruptedException {
                     HeldStop.pass();
                 }
             };
