@@ -296,6 +296,7 @@ class ONMonitoringStepBodyEndTest {
             }
         }
     }
+
     private static final class FakeNodeExporterFactory extends RemoteNodeExporterProcessFactory {
 
         @Override
