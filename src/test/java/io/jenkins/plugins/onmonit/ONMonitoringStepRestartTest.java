@@ -23,6 +23,7 @@ import io.jenkins.plugins.onmonit.testing.StandIn;
 import io.jenkins.plugins.onmonit.testing.StandIns;
 import io.jenkins.plugins.onmonit.testing.TestAgents;
 import io.jenkins.plugins.onmonit.util.AvailablePortRetriever;
+import io.jenkins.plugins.onmonit.util.BinaryCache;
 import io.jenkins.plugins.onmonit.util.StandInPins;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -545,6 +546,58 @@ class ONMonitoringStepRestartTest {
             assertNoCollectorConfigLeft(markers);
         });
     }
+
+    @Test
+    void reconnectedAgentStopsProcessesAndDeletesConfigWhenBinaryCacheDisabled() throws Throwable {
+        System.setProperty(BinaryCache.ENABLED_PROPERTY, "false");
+        try {
+            sessions.then(j -> {
+                WorkflowJob job = job(j, onAgent(options(), HOLD));
+                WorkflowRun run = hold(j, job);
+
+                List<Marker> markers = awaitMarkers(2);
+                assertAlive(markers);
+
+                Computer computer = agent(j).toComputer();
+                assertThat(computer).isNotNull();
+
+                // Hold the next inbound-agent reconnection.
+                HeldReconnect.hold();
+
+                // Disconnect while the Pipeline body is held.
+                computer.disconnect().get(30, TimeUnit.SECONDS);
+
+                Awaitility.await()
+                        .atMost(Duration.ofSeconds(30))
+                        .until(() -> computer.getChannel() == null);
+
+                // Wait until the new connection is held.
+                HeldReconnect.awaitHeld();
+
+                // Allow the agent to reconnect.
+                HeldReconnect.release();
+
+                Awaitility.await()
+                        .atMost(Duration.ofSeconds(30))
+                        .until(() -> computer.getChannel() != null);
+
+                // Finish the Pipeline body after reconnection.
+                releaseHold();
+
+                j.assertBuildStatusSuccess(j.waitForCompletion(run));
+
+                // Both processes and the collector config must be cleaned up using the reconnected agent.
+                j.assertLogContains(Messages.ONMonitoringStep_Stopped(), run);
+                j.assertLogNotContains("[on-monit] WARNING: Could not delete", run);
+
+                awaitDead(markers, DEAD);
+                assertNoCollectorConfigLeft(markers);
+            });
+        } finally {
+            System.clearProperty(BinaryCache.ENABLED_PROPERTY);
+        }
+    }
+
 
 
     @Test

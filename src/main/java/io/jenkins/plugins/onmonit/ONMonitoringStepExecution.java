@@ -927,7 +927,14 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 			return false;
 		}
 
-		Computer computer = Jenkins.get().getComputer(nodeName);
+		Jenkins jenkins = Jenkins.get();
+		Computer computer = jenkins.getComputer(nodeName);
+
+		// Jenkins' built-in node is represented by Jenkins itself.
+		if (computer == null && nodeName.equals(jenkins.getSelfLabel().getName())) {
+			computer = jenkins.toComputer();
+		}
+
 		VirtualChannel channel = computer != null ? computer.getChannel() : null;
 
 		// The computer may briefly return a channel that has already failed.
@@ -1052,8 +1059,11 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 	 * metrics must not fail at the end for that. The kills before it need no more than a launcher, which is then one
 	 * that does nothing.
 	 */
-	private void deleteConfigByCookie(@CheckForNull TempDirLookup lookup, Launcher launcher, TaskListener listener)
-			throws InterruptedException {
+	private void deleteConfigByCookie(
+			@CheckForNull TempDirLookup lookup,
+			Launcher launcher,
+			TaskListener listener)
+			throws IOException, InterruptedException {
 		if (lookup == null) {
 			return;
 		}
