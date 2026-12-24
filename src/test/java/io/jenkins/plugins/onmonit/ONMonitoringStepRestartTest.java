@@ -438,7 +438,7 @@ class ONMonitoringStepRestartTest {
             releaseHold();
 
             j.assertBuildStatusSuccess(j.waitForCompletion(run));
-            j.assertLogContains("WARNING", run);
+            j.assertLogContains(Messages.ONMonitoringStep_AgentUnavailable(AGENT), run);
             j.assertLogNotContains(Messages.ONMonitoringStep_Stopped(), run);
         });
     }
