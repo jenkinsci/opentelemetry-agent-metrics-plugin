@@ -23,6 +23,7 @@ import io.jenkins.plugins.onmonit.testing.StandIn;
 import io.jenkins.plugins.onmonit.testing.StandIns;
 import io.jenkins.plugins.onmonit.testing.TestAgents;
 import io.jenkins.plugins.onmonit.util.AvailablePortRetriever;
+import io.jenkins.plugins.onmonit.util.BinaryCache;
 import io.jenkins.plugins.onmonit.util.StandInPins;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -107,6 +108,7 @@ class ONMonitoringStepRestartTest {
 
     private Path markerDir;
     private AutoCloseable standInPins;
+
 
     /** The stand-ins that were running when the controller went down. */
     private List<Marker> beforeRestart;
@@ -414,6 +416,214 @@ class ONMonitoringStepRestartTest {
             j.assertLogNotContains("Failed to start", run);
         });
     }
+
+
+    @Test
+    void disconnectedAgentDoesNotFailSuccessfulBuild() throws Throwable {
+        sessions.then(j -> {
+            WorkflowJob job = job(j, onAgent(options(), HOLD));
+            WorkflowRun run = hold(j, job);
+
+            List<Marker> markers = awaitMarkers(2);
+            assertAlive(markers);
+
+            Computer computer = agent(j).toComputer();
+            assertThat(computer).isNotNull();
+
+            // Disconnect the agent while the Pipeline body is held.
+            computer.disconnect().get(30, TimeUnit.SECONDS);
+            Awaitility.await()
+                    .atMost(Duration.ofSeconds(30))
+                    .until(() -> computer.getChannel() == null);
+            // Let the body finish after the disconnect.
+            releaseHold();
+
+            j.assertBuildStatusSuccess(j.waitForCompletion(run));
+            j.assertLogContains(Messages.ONMonitoringStep_AgentUnavailable(AGENT), run);
+            j.assertLogNotContains(Messages.ONMonitoringStep_Stopped(), run);
+        });
+    }
+
+    @Test
+    void disconnectedAgentPreservesBodyFailure() throws Throwable {
+        sessions.then(j -> {
+            WorkflowJob job = job(j, onAgent(options(), HOLD + "\nerror 'body failure'"));
+            WorkflowRun run = hold(j, job);
+
+            List<Marker> markers = awaitMarkers(2);
+            assertAlive(markers);
+
+            Computer computer = agent(j).toComputer();
+            assertThat(computer).isNotNull();
+
+            // Disconnect the agent while the Pipeline body is held.
+            computer.disconnect().get(30, TimeUnit.SECONDS);
+
+            Awaitility.await()
+                    .atMost(Duration.ofSeconds(30))
+                    .until(() -> computer.getChannel() == null);
+
+            // Let the body fail after the agent has disconnected.
+            releaseHold();
+
+            j.assertBuildStatus(Result.FAILURE, j.waitForCompletion(run));
+            j.assertLogContains("body failure", run);
+            j.assertLogContains(Messages.ONMonitoringStep_AgentUnavailable(AGENT), run);
+        });
+    }
+
+    @Test
+    void overridingNodeNameDoesNotSkipCleanup() throws Throwable {
+        sessions.then(j -> {
+            String script = "node('t') {\n"
+                    + "withEnv(['NODE_NAME=overridden']) {\n"
+                    + "onMonit" + options() + " {\n"
+                    + HOLD + "\n"
+                    + "}\n"
+                    + "}\n"
+                    + "}";
+
+            WorkflowRun run = hold(j, job(j, script));
+
+            List<Marker> markers = awaitMarkers(2);
+            assertAlive(markers);
+
+            // Finish the body while NODE_NAME is still overridden.
+            releaseHold();
+
+            j.assertBuildStatusSuccess(j.waitForCompletion(run));
+            j.assertLogContains(Messages.ONMonitoringStep_Stopped(), run);
+            j.assertLogNotContains("[on-monit] WARNING: Could not delete", run);
+            j.assertLogNotContains(Messages.ONMonitoringStep_AgentUnavailable(AGENT), run);
+
+            awaitDead(markers, DEAD);
+        });
+    }
+
+
+    @Test
+    void reconnectedAgentStopsProcessesAndDeletesConfig() throws Throwable {
+        sessions.then(j -> {
+            WorkflowJob job = job(j, onAgent(options(), HOLD));
+            WorkflowRun run = hold(j, job);
+
+            List<Marker> markers = awaitMarkers(2);
+            assertAlive(markers);
+
+            Computer computer = agent(j).toComputer();
+            assertThat(computer).isNotNull();
+
+            // Hold the next inbound-agent reconnection.
+            HeldReconnect.hold();
+
+            // Disconnect while the Pipeline body is held.
+            computer.disconnect().get(30, TimeUnit.SECONDS);
+
+            Awaitility.await()
+                    .atMost(Duration.ofSeconds(30))
+                    .until(() -> computer.getChannel() == null);
+
+            // Wait until the new connection is held.
+            HeldReconnect.awaitHeld();
+
+            // Allow the agent to reconnect.
+            HeldReconnect.release();
+
+            Awaitility.await()
+                    .atMost(Duration.ofSeconds(30))
+                    .until(() -> computer.getChannel() != null);
+
+            // Finish the Pipeline body after reconnection.
+            releaseHold();
+
+            j.assertBuildStatusSuccess(j.waitForCompletion(run));
+
+            // Both processes and the collector config must be cleaned up using the reconnected agent.
+            j.assertLogContains(Messages.ONMonitoringStep_Stopped(), run);
+            j.assertLogNotContains("[on-monit] WARNING: Could not delete", run);
+
+            awaitDead(markers, DEAD);
+            assertNoCollectorConfigLeft(markers);
+        });
+    }
+
+    @Test
+    void reconnectedAgentStopsProcessesAndDeletesConfigWhenBinaryCacheDisabled() throws Throwable {
+        System.setProperty(BinaryCache.ENABLED_PROPERTY, "false");
+        try {
+            sessions.then(j -> {
+                WorkflowJob job = job(j, onAgent(options(), HOLD));
+                WorkflowRun run = hold(j, job);
+
+                List<Marker> markers = awaitMarkers(2);
+                assertAlive(markers);
+
+                Computer computer = agent(j).toComputer();
+                assertThat(computer).isNotNull();
+
+                // Hold the next inbound-agent reconnection.
+                HeldReconnect.hold();
+
+                // Disconnect while the Pipeline body is held.
+                computer.disconnect().get(30, TimeUnit.SECONDS);
+
+                Awaitility.await()
+                        .atMost(Duration.ofSeconds(30))
+                        .until(() -> computer.getChannel() == null);
+
+                // Wait until the new connection is held.
+                HeldReconnect.awaitHeld();
+
+                // Allow the agent to reconnect.
+                HeldReconnect.release();
+
+                Awaitility.await()
+                        .atMost(Duration.ofSeconds(30))
+                        .until(() -> computer.getChannel() != null);
+
+                // Finish the Pipeline body after reconnection.
+                releaseHold();
+
+                j.assertBuildStatusSuccess(j.waitForCompletion(run));
+
+                // Both processes and the collector config must be cleaned up using the reconnected agent.
+                j.assertLogContains(Messages.ONMonitoringStep_Stopped(), run);
+                j.assertLogNotContains("[on-monit] WARNING: Could not delete", run);
+
+                awaitDead(markers, DEAD);
+                assertNoCollectorConfigLeft(markers);
+            });
+        } finally {
+            System.clearProperty(BinaryCache.ENABLED_PROPERTY);
+        }
+    }
+
+
+
+    @Test
+    void removedAgentDoesNotFailSuccessfulBuild() throws Throwable {
+        sessions.then(j -> {
+            WorkflowJob job = job(j, onAgent(options(), HOLD));
+            WorkflowRun run = hold(j, job);
+
+            List<Marker> markers = awaitMarkers(2);
+            assertAlive(markers);
+
+            // Remove the agent completely while the Pipeline body is held.
+            Node remoteAgent = agent(j);
+            j.jenkins.removeNode(remoteAgent);
+
+            assertThat(j.jenkins.getNode(AGENT)).isNull();
+
+            // Let the Pipeline body finish after agent removal.
+            releaseHold();
+
+            j.assertBuildStatusSuccess(j.waitForCompletion(run));
+            j.assertLogContains(Messages.ONMonitoringStep_AgentUnavailable(AGENT), run);
+            j.assertLogNotContains(Messages.ONMonitoringStep_Stopped(), run);
+        });
+    }
+
 
     /** The config file the collector among {@code markers} was started with. */
     private static Path collectorConfig(List<Marker> markers) {

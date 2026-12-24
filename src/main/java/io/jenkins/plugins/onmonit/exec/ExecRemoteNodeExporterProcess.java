@@ -159,7 +159,7 @@ public class ExecRemoteNodeExporterProcess implements RemoteNodeExporterProcess 
 			launcher.kill(envOverrides);
 		}
 		if (executableTmpChild != null) {
-			executableTmpChild.delete();
+			TempFiles.delete(executableTmpChild, launcher, listener);
 		}
 	}
 

@@ -194,17 +194,17 @@ public class ExecRemoteOtelContribProcess implements RemoteOtelContribProcess {
 		} catch (Exception e) {
 			failures.add(e);
 		}
-		delete(temp.child(configTmpChild), failures);
+		delete(temp.child(configTmpChild), launcher, listener, failures);
 		if (executableTmpChild != null) {
-			delete(executableTmpChild, failures);
+			delete(executableTmpChild, launcher, listener, failures);
 		}
 		throwFirst(failures);
 	}
 
-	private static void delete(FilePath file, List<Exception> failures) {
+	private static void delete(FilePath file, Launcher launcher, TaskListener listener, List<Exception> failures) {
 		try {
-			file.delete();
-		} catch (Exception e) {
+			TempFiles.delete(file, launcher, listener);
+		} catch (InterruptedException e) {
 			failures.add(e);
 		}
 	}

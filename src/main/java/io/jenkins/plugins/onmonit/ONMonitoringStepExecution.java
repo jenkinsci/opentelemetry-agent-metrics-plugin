@@ -5,6 +5,9 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import hudson.AbortException;
 import hudson.EnvVars;
+import hudson.remoting.Channel;
+import hudson.remoting.VirtualChannel;
+import io.jenkins.plugins.onmonit.exec.TempFiles;
 import hudson.model.Computer;
 import hudson.model.TaskListener;
 import hudson.security.ACL;
@@ -74,6 +77,9 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 	private String neCookie;
 
 	private String ocCookie;
+
+	@CheckForNull
+	private String nodeName;
 
 	private static final Logger LOGGER = Logger.getLogger(ONMonitoringStepExecution.class.getName());
 
@@ -352,7 +358,7 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 			try {
 				launcher = getLauncher();
 				tmpDir = fallbackTempDir();
-				cleanUp();
+				cleanUp(launcher);
 				initRemoteProcesses();
 			} catch (InterruptedException e) {
 				// stop() interrupted the restart. Like doStart(), kill what was launched so far before passing it on.
@@ -444,7 +450,7 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 		synchronized (flags) {
 			bodyEnded = true;
 		}
-		cleanUp();
+		cleanUpAtBodyEnd(null);
 	}
 
 	/**
@@ -574,7 +580,7 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 		}
 		Throwable cleanUpFailure = null;
 		try {
-			cleanUp(launcher);
+			cleanUpAtBodyEnd(launcher);
 		} catch (Throwable t) {
 			cleanUpFailure = t;
 		}
@@ -733,6 +739,11 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 			throw new NullPointerException("build is null");
 		}
 		EnvVars environment = getEnvironment();
+		if (nodeName == null) {
+			// Not the NODE_NAME variable, which the Pipeline may override.
+			Computer computer = getContext().get(Computer.class);
+			nodeName = computer != null ? computer.getName() : null;
+		}
 		OtlpExporterSettings otlp = OtlpExporterSettings.resolve(environment);
 		printOtlpWarnings(listener, otlp);
 		OtlpHeaders.LaunchHeaders headers = new OtlpHeaders.LaunchHeaders(otlp.headers());
@@ -851,10 +862,45 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 		if (!launchCollector) {
 			return;
 		}
+
 		TaskListener listener = getContext().get(TaskListener.class);
 		stopProcesses(listener, launcher != null ? launcher : getLauncher(), this::workspaceTempDir);
 		listener.getLogger().println(Messages.ONMonitoringStep_Stopped());
 	}
+
+	private void cleanUpAtBodyEnd(@CheckForNull Launcher launcher) throws Exception {
+		if (isAgentUnavailable()) {
+			getListener().getLogger().println(
+					Messages.ONMonitoringStep_AgentUnavailable(nodeName));
+			return;
+		}
+
+		try {
+			cleanUp(launcher);
+		} catch (IOException | RuntimeException e) {
+			// The agent may have disconnected while the processes were being stopped.
+			if (!isAgentUnavailable()) {
+				throw e;
+			}
+
+			LOGGER.log(Level.FINE, "Agent disconnected while cleaning up onMonit processes", e);
+			getListener().getLogger().println(
+					Messages.ONMonitoringStep_AgentUnavailable(nodeName));
+		}
+	}
+
+	private boolean isAgentUnavailable() {
+		if (!launchCollector || nodeName == null) {
+			return false;
+		}
+		Computer computer = Jenkins.get().getComputer(nodeName);
+		VirtualChannel channel = computer != null ? computer.getChannel() : null;
+
+		// The computer may briefly return a channel that has already failed.
+		return channel == null || channel instanceof Channel c && c.isClosingOrClosed();
+	}
+
+
 
 	/** The workspace's temporary directory, in which the collector's config lies. */
 	@CheckForNull
@@ -910,9 +956,13 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 	 * @param tmpDir looks up the workspace's temporary directory, in which a collector killed through its cookie (after
 	 *     a controller restart, for example) left its config, or {@code null} to leave it.
 	 */
-	private synchronized void stopProcesses(TaskListener listener, Launcher launcher, @CheckForNull TempDirLookup tmpDir)
+	private synchronized void stopProcesses(
+			TaskListener listener,
+			Launcher launcher,
+			@CheckForNull TempDirLookup tmpDir)
 			throws Exception {
 		Exception failure = null;
+
 		try {
 			if (nodeExporter != null) {
 				nodeExporter.stop(listener, launcher);
@@ -923,7 +973,9 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 		} catch (Exception e) {
 			failure = e;
 		}
+
 		boolean byCookie = otelContrib == null;
+
 		try {
 			if (otelContrib != null) {
 				otelContrib.stop(listener, launcher);
@@ -934,14 +986,16 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 		} catch (Exception e) {
 			failure = addFailure(failure, e);
 		}
+
 		if (byCookie) {
 			// Delete the config even if killing the process failed.
 			try {
-				deleteConfigByCookie(tmpDir);
+				deleteConfigByCookie(tmpDir, launcher, listener);
 			} catch (Exception e) {
 				failure = addFailure(failure, e);
 			}
 		}
+
 		if (failure != null) {
 			throw failure;
 		}
@@ -964,19 +1018,31 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 	 * metrics must not fail at the end for that. The kills before it need no more than a launcher, which is then one
 	 * that does nothing.
 	 */
-	private void deleteConfigByCookie(@CheckForNull TempDirLookup lookup) throws IOException, InterruptedException {
+	private void deleteConfigByCookie(
+			@CheckForNull TempDirLookup lookup,
+			Launcher launcher,
+			TaskListener listener)
+			throws InterruptedException {
 		if (lookup == null) {
 			return;
 		}
+
 		FilePath tmpDir;
 		try {
 			tmpDir = lookup.get();
 		} catch (IOException e) {
-			LOGGER.log(Level.WARNING, "Could not look up the workspace to delete the onMonit collector config", e);
+			LOGGER.log(
+					Level.WARNING,
+					"Could not look up the workspace to delete the onMonit collector config",
+					e);
 			return;
 		}
+
 		if (tmpDir != null) {
-			tmpDir.child(ExecRemoteOtelContribProcess.configFileName(ocCookie)).delete();
+			TempFiles.delete(
+					tmpDir.child(ExecRemoteOtelContribProcess.configFileName(ocCookie)),
+					launcher,
+					listener);
 		}
 	}
 
