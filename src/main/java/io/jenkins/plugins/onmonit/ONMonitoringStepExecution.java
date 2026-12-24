@@ -863,41 +863,8 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 			return;
 		}
 
-		Launcher cleanupLauncher = launcher;
-
-		if (cleanupLauncher == null) {
-			try {
-				cleanupLauncher = getLauncher();
-			} catch (IOException e) {
-				LOGGER.log(Level.FINE, "Could not obtain the original launcher for cleanup", e);
-				// Try the computer's current channel below, in case the agent reconnected.
-			}
-		}
-
-		if (cleanupLauncher == null && nodeName != null) {
-			Jenkins jenkins = Jenkins.get();
-			Computer computer = jenkins.getComputer(nodeName);
-
-			// Jenkins' built-in node is represented by Jenkins itself.
-			if (computer == null && nodeName.equals(jenkins.getSelfLabel().getName())) {
-				computer = jenkins.toComputer();
-			}
-
-			VirtualChannel channel = computer != null ? computer.getChannel() : null;
-
-			if (channel != null) {
-				cleanupLauncher = new Launcher.RemoteLauncher(TaskListener.NULL, channel, true);
-			}
-		}
-
-		if (cleanupLauncher == null) {
-			throw new IOException("Could not obtain a launcher for onMonit cleanup");
-		}
-
 		TaskListener listener = getContext().get(TaskListener.class);
-
-		stopProcesses(listener, cleanupLauncher, this::workspaceTempDir);
-
+		stopProcesses(listener, launcher != null ? launcher : getLauncher(), this::workspaceTempDir);
 		listener.getLogger().println(Messages.ONMonitoringStep_Stopped());
 	}
 
@@ -926,15 +893,7 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 		if (!launchCollector || nodeName == null) {
 			return false;
 		}
-
-		Jenkins jenkins = Jenkins.get();
-		Computer computer = jenkins.getComputer(nodeName);
-
-		// Jenkins' built-in node is represented by Jenkins itself.
-		if (computer == null && nodeName.equals(jenkins.getSelfLabel().getName())) {
-			computer = jenkins.toComputer();
-		}
-
+		Computer computer = Jenkins.get().getComputer(nodeName);
 		VirtualChannel channel = computer != null ? computer.getChannel() : null;
 
 		// The computer may briefly return a channel that has already failed.
@@ -1063,7 +1022,7 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 			@CheckForNull TempDirLookup lookup,
 			Launcher launcher,
 			TaskListener listener)
-			throws IOException, InterruptedException {
+			throws InterruptedException {
 		if (lookup == null) {
 			return;
 		}
