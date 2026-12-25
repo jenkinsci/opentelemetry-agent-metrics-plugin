@@ -153,26 +153,34 @@ default even if it reports the required version. To use a trusted custom build, 
 If that is not possible, the controller-only checksum opt-out below is available, but removes the integrity check.
 Executables on the `PATH`, including custom builds, must report the exact version required by this plugin.
 
+**Upgrading:** this version requires otelcol-contrib 0.167.0, node_exporter 1.13.1 and windows_exporter 0.32.2.
+Replace the older executables wherever you provide them: on the agents' `PATH`, on the download server, and under
+`$JENKINS_HOME/opentelemetry-agent-metrics`. windows_exporter 0.32 renamed or removed some metrics, for example
+`windows_cpu_time_total` is now `windows_cpu_time_seconds_total`, `windows_memory_commit_limit` is now
+`windows_memory_commit_limit_bytes`, and the `windows_logical_disk_*_latency_seconds_total` counters are gone, so check
+your own Windows dashboards and alerts. If you use a custom collector template, check it against the otelcol-contrib
+changelog.
+
 #### Example
 
 When running build agents on Linux amd64 and Mac Os arm64, then either
 
-* install on the `PATH` of any mac agents: `otelcol-contrib` (from `otelcol-contrib_0.135.0_darwin_arm64`) and `node_exporter` (from `node_exporter-1.9.1.darwin-arm64`)
-  and on the `PATH` of any Linux agents: `otelcol-contrib` (from `otelcol-contrib_0.135.0_linux_amd64`) and `node_exporter` (from `node_exporter-1.9.1.linux-amd64`)
+* install on the `PATH` of any mac agents: `otelcol-contrib` (from `otelcol-contrib_0.167.0_darwin_arm64`) and `node_exporter` (from `node_exporter-1.13.1.darwin-arm64`)
+  and on the `PATH` of any Linux agents: `otelcol-contrib` (from `otelcol-contrib_0.167.0_linux_amd64`) and `node_exporter` (from `node_exporter-1.13.1.linux-amd64`)
 
 * setup a web server (or S3 bucket) serving:
-  * https://example.com/base-url/node_exporter-1.9.1.darwin-arm64
-  * https://example.com/base-url/node_exporter-1.9.1.linux-amd64
-  * https://example.com/base-url/otelcol-contrib_0.135.0_darwin_arm64
-  * https://example.com/base-url/otelcol-contrib_0.135.0_linux_amd64
+  * https://example.com/base-url/node_exporter-1.13.1.darwin-arm64
+  * https://example.com/base-url/node_exporter-1.13.1.linux-amd64
+  * https://example.com/base-url/otelcol-contrib_0.167.0_darwin_arm64
+  * https://example.com/base-url/otelcol-contrib_0.167.0_linux_amd64
 
   and configure `https://example.com/base-url` as the base URL in the plugin option.
 
 * Save the executables under the JENKINS_HOME:
-  * `$JENKINS_HOME/opentelemetry-agent-metrics/node_exporter-1.9.1.darwin-arm64`
-  * `$JENKINS_HOME/opentelemetry-agent-metrics/node_exporter-1.9.1.linux-amd64`
-  * `$JENKINS_HOME/opentelemetry-agent-metrics/otelcol-contrib_0.135.0_darwin_arm64`
-  * `$JENKINS_HOME/opentelemetry-agent-metrics/otelcol-contrib_0.135.0_linux_amd64`
+  * `$JENKINS_HOME/opentelemetry-agent-metrics/node_exporter-1.13.1.darwin-arm64`
+  * `$JENKINS_HOME/opentelemetry-agent-metrics/node_exporter-1.13.1.linux-amd64`
+  * `$JENKINS_HOME/opentelemetry-agent-metrics/otelcol-contrib_0.167.0_darwin_arm64`
+  * `$JENKINS_HOME/opentelemetry-agent-metrics/otelcol-contrib_0.167.0_linux_amd64`
 
 #### Binary cache on agents
 

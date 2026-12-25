@@ -38,7 +38,7 @@ public class ExecRemoteNodeExporterProcessFactory extends RemoteNodeExporterProc
 			int status = InterruptibleLaunch.start(launcher.launch().cmds(cmd, "--version").quiet(true).stdout(baos).stderr(baos)).joinWithTimeout(1, TimeUnit.MINUTES, listener);
 			String version = baos.toString(StandardCharsets.UTF_8);
 			/*
-			 * `node_exporter --version` should always return 0. For the moment we explicitly require version 1.9.1
+			 * `node_exporter --version` should always return 0. For the moment we explicitly require version 1.13.1
 			 */
 			String expectedVersion = requiredVersion(info);
 			if (status == 0 && version.contains(expectedVersion)) {
@@ -69,6 +69,6 @@ public class ExecRemoteNodeExporterProcessFactory extends RemoteNodeExporterProc
 	 * version on Windows, node_exporter's elsewhere.
 	 */
 	static String requiredVersion(ComputerInfo info) {
-		return "win".equals(info.getOs()) ? "version 0.31.3" : "version 1.9.1";
+		return "win".equals(info.getOs()) ? "version 0.32.2" : "version 1.13.1";
 	}
 }

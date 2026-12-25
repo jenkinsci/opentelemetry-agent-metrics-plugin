@@ -20,22 +20,40 @@ class RealBinariesCacheTest {
     private Path sums() throws IOException {
         return Files.writeString(
                 tmp.resolve("sha256sums.txt"),
-                "abc123  node_exporter-1.9.1.linux-amd64.tar.gz\n"
-                        + "def456  node_exporter-1.9.1.linux-arm64.tar.gz\n");
+                "abc123  node_exporter-1.13.1.linux-amd64.tar.gz\n"
+                        + "def456  node_exporter-1.13.1.linux-arm64.tar.gz\n");
     }
 
     @Test
     void expectedSha256FindsAsset() throws Exception {
-        assertThat(RealBinaries.expectedSha256(sums(), "node_exporter-1.9.1.linux-arm64.tar.gz"))
+        assertThat(RealBinaries.expectedSha256(sums(), "node_exporter-1.13.1.linux-arm64.tar.gz"))
                 .isEqualTo("def456");
     }
 
     @Test
     void expectedSha256FailsForMissingAsset() throws Exception {
         Path sums = sums();
-        assertThatThrownBy(() -> RealBinaries.expectedSha256(sums, "node_exporter-1.9.1.darwin-amd64.tar.gz"))
+        assertThatThrownBy(() -> RealBinaries.expectedSha256(sums, "node_exporter-1.13.1.darwin-amd64.tar.gz"))
                 .isInstanceOf(IOException.class)
-                .hasMessageContaining("node_exporter-1.9.1.darwin-amd64.tar.gz");
+                .hasMessageContaining("node_exporter-1.13.1.darwin-amd64.tar.gz");
+    }
+
+    @Test
+    void expectedSha256ReadsAPerAssetChecksumFile() throws Exception {
+        String hash = "d18d46290e760f6bdd3bed1a5d867e3431609532f429976d70082f37418872b8";
+        Path sums = Files.writeString(tmp.resolve("otelcol-contrib_0.167.0_linux_amd64.tar.gz.sha256"), hash + "\n");
+        assertThat(RealBinaries.expectedSha256(sums, "otelcol-contrib_0.167.0_linux_amd64.tar.gz"))
+                .isEqualTo(hash);
+    }
+
+    @Test
+    void expectedSha256IgnoresABareHashAmongOtherLines() throws Exception {
+        Path sums = Files.writeString(
+                tmp.resolve("sha256sums.txt"),
+                "d18d46290e760f6bdd3bed1a5d867e3431609532f429976d70082f37418872b8\n"
+                        + "abc123  node_exporter-1.13.1.linux-amd64.tar.gz\n");
+        assertThatThrownBy(() -> RealBinaries.expectedSha256(sums, "node_exporter-1.13.1.linux-arm64.tar.gz"))
+                .isInstanceOf(IOException.class);
     }
 
     @Test

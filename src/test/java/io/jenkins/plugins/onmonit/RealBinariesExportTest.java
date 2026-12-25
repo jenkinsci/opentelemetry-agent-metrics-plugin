@@ -191,7 +191,7 @@ class RealBinariesExportTest {
         setUp(j);
         Set<String> expected;
         if (RemoteComputerInfoRetriever.isWindows()) {
-            expected = Set.of("windows_cpu_time_total", "windows_memory_physical_total_bytes");
+            expected = Set.of("windows_cpu_time_seconds_total", "windows_memory_physical_total_bytes");
         } else if ("darwin".equals(RemoteComputerInfoRetriever.getOs())) {
             expected = Set.of("node_cpu_seconds_total", "node_memory_total_bytes", "node_load1");
         } else {
@@ -360,7 +360,8 @@ class RealBinariesExportTest {
         Folder folder = j.createProject(Folder.class, "f");
         WorkflowJob job = folder.createProject(WorkflowJob.class, "p");
         job.setDefinition(new CpsFlowDefinition(onNode(BODY), true));
-        String cpu = RemoteComputerInfoRetriever.isWindows() ? "windows_cpu_time_total" : "node_cpu_seconds_total";
+        String cpu =
+                RemoteComputerInfoRetriever.isWindows() ? "windows_cpu_time_seconds_total" : "node_cpu_seconds_total";
         // The built-in template scrapes every 15s, on top of start-up.
         WorkflowRun run = runAndAwaitMetrics(j, job, TIMEOUT.plusSeconds(30), Set.of(cpu));
         List<Integer> ports = ports(run);
