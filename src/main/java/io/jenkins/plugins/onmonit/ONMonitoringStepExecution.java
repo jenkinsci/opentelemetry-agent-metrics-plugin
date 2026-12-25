@@ -5,15 +5,15 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import hudson.AbortException;
 import hudson.EnvVars;
-import hudson.remoting.Channel;
-import hudson.remoting.VirtualChannel;
-import io.jenkins.plugins.onmonit.exec.TempFiles;
 import hudson.model.Computer;
 import hudson.model.TaskListener;
+import hudson.remoting.Channel;
+import hudson.remoting.VirtualChannel;
 import hudson.security.ACL;
 import hudson.security.ACLContext;
 import io.jenkins.plugins.onmonit.exec.ExecRemoteNodeExporterProcess;
 import io.jenkins.plugins.onmonit.exec.ExecRemoteOtelContribProcess;
+import io.jenkins.plugins.onmonit.exec.TempFiles;
 import io.jenkins.plugins.onmonit.util.AvailablePortRetriever;
 import io.jenkins.plugins.onmonit.util.ComputerInfo;
 import io.jenkins.plugins.onmonit.util.RemoteComputerInfoRetriever;
@@ -862,7 +862,6 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 		if (!launchCollector) {
 			return;
 		}
-
 		TaskListener listener = getContext().get(TaskListener.class);
 		stopProcesses(listener, launcher != null ? launcher : getLauncher(), this::workspaceTempDir);
 		listener.getLogger().println(Messages.ONMonitoringStep_Stopped());
@@ -899,8 +898,6 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 		// The computer may briefly return a channel that has already failed.
 		return channel == null || channel instanceof Channel c && c.isClosingOrClosed();
 	}
-
-
 
 	/** The workspace's temporary directory, in which the collector's config lies. */
 	@CheckForNull
@@ -956,13 +953,9 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 	 * @param tmpDir looks up the workspace's temporary directory, in which a collector killed through its cookie (after
 	 *     a controller restart, for example) left its config, or {@code null} to leave it.
 	 */
-	private synchronized void stopProcesses(
-			TaskListener listener,
-			Launcher launcher,
-			@CheckForNull TempDirLookup tmpDir)
+	private synchronized void stopProcesses(TaskListener listener, Launcher launcher, @CheckForNull TempDirLookup tmpDir)
 			throws Exception {
 		Exception failure = null;
-
 		try {
 			if (nodeExporter != null) {
 				nodeExporter.stop(listener, launcher);
@@ -973,9 +966,7 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 		} catch (Exception e) {
 			failure = e;
 		}
-
 		boolean byCookie = otelContrib == null;
-
 		try {
 			if (otelContrib != null) {
 				otelContrib.stop(listener, launcher);
@@ -986,7 +977,6 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 		} catch (Exception e) {
 			failure = addFailure(failure, e);
 		}
-
 		if (byCookie) {
 			// Delete the config even if killing the process failed.
 			try {
@@ -995,7 +985,6 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 				failure = addFailure(failure, e);
 			}
 		}
-
 		if (failure != null) {
 			throw failure;
 		}
@@ -1014,35 +1003,24 @@ public class ONMonitoringStepExecution extends GeneralNonBlockingStepExecution i
 	 * Deletes the config of a collector killed through its cookie. Its process field is gone, and with it the config's
 	 * name, so this uses the name the cookie gives.
 	 *
-	 * <p>Only the directory lookup is allowed to fail: it does when the agent is offline, and a build that only lost
-	 * metrics must not fail at the end for that. The kills before it need no more than a launcher, which is then one
-	 * that does nothing.
+	 * <p>The directory lookup may fail, as it does when the agent is offline, and so may the delete: a build that only
+	 * lost metrics, or left a file behind, must not fail at the end for that. The kills before it need no more than a
+	 * launcher, which is one that does nothing while the agent is offline.
 	 */
-	private void deleteConfigByCookie(
-			@CheckForNull TempDirLookup lookup,
-			Launcher launcher,
-			TaskListener listener)
+	private void deleteConfigByCookie(@CheckForNull TempDirLookup lookup, Launcher launcher, TaskListener listener)
 			throws InterruptedException {
 		if (lookup == null) {
 			return;
 		}
-
 		FilePath tmpDir;
 		try {
 			tmpDir = lookup.get();
 		} catch (IOException e) {
-			LOGGER.log(
-					Level.WARNING,
-					"Could not look up the workspace to delete the onMonit collector config",
-					e);
+			LOGGER.log(Level.WARNING, "Could not look up the workspace to delete the onMonit collector config", e);
 			return;
 		}
-
 		if (tmpDir != null) {
-			TempFiles.delete(
-					tmpDir.child(ExecRemoteOtelContribProcess.configFileName(ocCookie)),
-					launcher,
-					listener);
+			TempFiles.delete(tmpDir.child(ExecRemoteOtelContribProcess.configFileName(ocCookie)), launcher, listener);
 		}
 	}
 

@@ -109,7 +109,6 @@ class ONMonitoringStepRestartTest {
     private Path markerDir;
     private AutoCloseable standInPins;
 
-
     /** The stand-ins that were running when the controller went down. */
     private List<Marker> beforeRestart;
 
@@ -417,7 +416,6 @@ class ONMonitoringStepRestartTest {
         });
     }
 
-
     @Test
     void disconnectedAgentDoesNotFailSuccessfulBuild() throws Throwable {
         sessions.then(j -> {
@@ -499,7 +497,6 @@ class ONMonitoringStepRestartTest {
             awaitDead(markers, DEAD);
         });
     }
-
 
     @Test
     void reconnectedAgentStopsProcessesAndDeletesConfig() throws Throwable {
@@ -598,8 +595,6 @@ class ONMonitoringStepRestartTest {
         }
     }
 
-
-
     @Test
     void removedAgentDoesNotFailSuccessfulBuild() throws Throwable {
         sessions.then(j -> {
@@ -623,7 +618,6 @@ class ONMonitoringStepRestartTest {
             j.assertLogNotContains(Messages.ONMonitoringStep_Stopped(), run);
         });
     }
-
 
     /** The config file the collector among {@code markers} was started with. */
     private static Path collectorConfig(List<Marker> markers) {
