@@ -272,6 +272,26 @@ class ONTemplatingTest {
         assertThat(with.pipelineExporters()).containsExactly("otlp", "debug");
     }
 
+    /**
+     * A failing resource detector stops the collector from starting, and the ec2 detector fails e.g. behind a
+     * filtering metadata proxy. EC2 users opt in with ocAdditionalOptions, see the README.
+     */
+    @Test
+    void defaultTemplateOnlyDetectsSystemResources(JenkinsRule j) throws Exception {
+        RenderedConfig cfg = renderTopLevel(j, ENDPOINT, null, null);
+        assertThat(cfg.resourceDetectors()).containsExactly("system");
+    }
+
+    /** The Prometheus receiver leaves the start time of counters empty; metric_start_time sets it. */
+    @Test
+    void defaultTemplateSetsMetricStartTimeFirst(JenkinsRule j) throws Exception {
+        RenderedConfig cfg = renderTopLevel(j, ENDPOINT, null, null);
+        assertThat(cfg.processorNames()).contains("metric_start_time");
+        assertThat(cfg.pipelineProcessors())
+                .containsExactly("metric_start_time", "resourcedetection", "transform/ci", "resource/ci");
+        assertThat(cfg.processorNames()).containsAll(cfg.pipelineProcessors());
+    }
+
     @Test
     void grpcHttpEndpointIsInsecure(JenkinsRule j) throws Exception {
         RenderedConfig cfg = renderWithEnv(j, "OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4317");

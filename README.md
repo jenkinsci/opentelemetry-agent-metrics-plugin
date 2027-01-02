@@ -153,13 +153,9 @@ default even if it reports the required version. To use a trusted custom build, 
 If that is not possible, the controller-only checksum opt-out below is available, but removes the integrity check.
 Executables on the `PATH`, including custom builds, must report the exact version required by this plugin.
 
-**Upgrading:** this version requires otelcol-contrib 0.167.0, node_exporter 1.13.1 and windows_exporter 0.32.2.
-Replace the older executables wherever you provide them: on the agents' `PATH`, on the download server, and under
-`$JENKINS_HOME/opentelemetry-agent-metrics`. windows_exporter 0.32 renamed or removed some metrics, for example
-`windows_cpu_time_total` is now `windows_cpu_time_seconds_total`, `windows_memory_commit_limit` is now
-`windows_memory_commit_limit_bytes`, and the `windows_logical_disk_*_latency_seconds_total` counters are gone, so check
-your own Windows dashboards and alerts. If you use a custom collector template, check it against the otelcol-contrib
-changelog.
+**When you update the plugin**, check whether its required versions changed. If so, replace the executables wherever you
+provide them: on the agents' `PATH`, on the download server, or under `$JENKINS_HOME/opentelemetry-agent-metrics`. The
+release notes list the required versions and any breaking changes.
 
 #### Example
 
@@ -228,6 +224,22 @@ Earlier versions needed `--set=exporters.otlp.tls.insecure=true` in `ocAdditiona
 **Otel-contrib default additional options** for plaintext gRPC. This option is no longer needed. It only applies to
 the gRPC exporter: remove it before switching `OTEL_EXPORTER_OTLP_PROTOCOL` to an HTTP protocol, otherwise the collector
 may fail to start (onMonit prints a warning in the build log).
+
+### (Optional) EC2 resource attributes
+
+The built-in collector template only runs the `system` resource detector. To also add the EC2 attributes, such as
+`cloud.region` and `host.id`, set this in `ocAdditionalOptions` or in the global setting
+**Otel-contrib default additional options**:
+
+```
+--set=processors.resourcedetection.detectors=[system,ec2]
+```
+
+* Keep `system` in the list: the option replaces the whole list.
+* Don't put spaces in the value.
+* A step with its own `ocAdditionalOptions` doesn't use the global default, so add the option there too.
+* If the `ec2` detector fails, the collector does not start. This can happen when the metadata service answers but
+  the identity document request fails, for example behind a filtering metadata proxy.
 
 ## Using the plugin in Jenkins Pipeline
 
