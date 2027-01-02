@@ -64,8 +64,8 @@ class StandInsTest {
     @Test
     void versionMatchesResourceUtil(@TempDir Path t) throws Exception {
         Path bin = bin(t);
-        assertVersion(bin.resolve(OTELCOL), "version 0.135.0");
-        assertVersion(bin.resolve(EXPORTER), WINDOWS ? "version 0.31.3" : "version 1.9.1");
+        assertVersion(bin.resolve(OTELCOL), "version 0.167.0");
+        assertVersion(bin.resolve(EXPORTER), WINDOWS ? "version 0.32.2" : "version 1.13.1");
     }
 
     @Test

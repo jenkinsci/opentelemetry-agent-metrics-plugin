@@ -12,11 +12,11 @@ public class ResourceUtil {
 
     public static String getOtelFilename(String os, boolean isAmd64) {
         if ("win".equals(os)) {
-            return "otelcol-contrib_0.135.0_win_amd64.exe";
+            return "otelcol-contrib_0.167.0_win_amd64.exe";
         } else if ("darwin".equals(os)) {
-            return "otelcol-contrib_0.135.0_darwin_" + (isAmd64 ? "amd64" : "arm64");
+            return "otelcol-contrib_0.167.0_darwin_" + (isAmd64 ? "amd64" : "arm64");
         } else {
-            return "otelcol-contrib_0.135.0_linux_" + (isAmd64 ? "amd64" : "arm64");
+            return "otelcol-contrib_0.167.0_linux_" + (isAmd64 ? "amd64" : "arm64");
         }
     }
 
@@ -56,11 +56,11 @@ public class ResourceUtil {
 
     public static String getNodeExporterFilename(String os, boolean isAmd64) {
         if ("win".equals(os)) {
-            return "windows_exporter-0.31.3-amd64.exe";
+            return "windows_exporter-0.32.2-amd64.exe";
         } else if ("darwin".equals(os)) {
-            return "node_exporter-1.9.1.darwin-" + (isAmd64 ? "amd64" : "arm64");
+            return "node_exporter-1.13.1.darwin-" + (isAmd64 ? "amd64" : "arm64");
         } else {
-            return "node_exporter-1.9.1.linux-" + (isAmd64 ? "amd64" : "arm64");
+            return "node_exporter-1.13.1.linux-" + (isAmd64 ? "amd64" : "arm64");
         }
     }
 

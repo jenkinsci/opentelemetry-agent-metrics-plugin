@@ -108,4 +108,27 @@ public final class RenderedConfig {
     public Set<String> exporterNames() {
         return section("exporters").keySet();
     }
+
+    /** Names of the defined processors. */
+    public Set<String> processorNames() {
+        return section("processors").keySet();
+    }
+
+    /** Processors of the {@code metrics} pipeline, in order. */
+    public List<String> pipelineProcessors() {
+        Map<String, Object> metrics =
+                map(map(section("service").get("pipelines")).get("metrics"));
+        List<?> processors = (List<?>) metrics.get("processors");
+        return processors == null
+                ? List.of()
+                : processors.stream().map(String::valueOf).toList();
+    }
+
+    /** Detectors of the {@code resourcedetection} processor, in order. */
+    public List<String> resourceDetectors() {
+        List<?> detectors = (List<?>) map(section("processors").get("resourcedetection")).get("detectors");
+        return detectors == null
+                ? List.of()
+                : detectors.stream().map(String::valueOf).toList();
+    }
 }

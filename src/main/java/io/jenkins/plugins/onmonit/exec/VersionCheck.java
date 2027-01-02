@@ -36,8 +36,8 @@ final class VersionCheck implements BinaryCache.Check {
 
 	/**
 	 * @param executable      the executable and where it comes from, for messages, e.g.
-	 *                        {@code node_exporter downloaded from https://example.com/node_exporter-1.9.1.linux-amd64}
-	 * @param requiredVersion what {@code --version} has to print, e.g. {@code version 1.9.1}
+	 *                        {@code node_exporter downloaded from https://example.com/node_exporter-1.13.1.linux-amd64}
+	 * @param requiredVersion what {@code --version} has to print, e.g. {@code version 1.13.1}
 	 */
 	VersionCheck(LauncherProvider launcherProvider, TaskListener listener, String executable, String requiredVersion) {
 		this.launcherProvider = launcherProvider;

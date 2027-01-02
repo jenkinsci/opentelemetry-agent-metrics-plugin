@@ -19,7 +19,7 @@ import java.util.concurrent.TimeUnit;
 public class ExecRemoteOtelContribProcessFactory extends RemoteOtelContribProcessFactory {
 
 	/** What {@code otelcol-contrib --version} prints for the version this plugin requires. */
-	static final String REQUIRED_VERSION = "version 0.135.0";
+	static final String REQUIRED_VERSION = "version 0.167.0";
 
 	/**
 	 * {@inheritDoc}
@@ -40,7 +40,7 @@ public class ExecRemoteOtelContribProcessFactory extends RemoteOtelContribProces
 			int status = InterruptibleLaunch.start(launcher.launch().cmds(cmd, "--version").quiet(true).stdout(baos).stderr(baos)).joinWithTimeout(1, TimeUnit.MINUTES, listener);
 			String version = baos.toString(StandardCharsets.UTF_8);
 			/*
-			 * `otelcol-contrib --version` should always return 0. For the moment we explicitly require version 0.135.0
+			 * `otelcol-contrib --version` should always return 0. For the moment we explicitly require version 0.167.0
 			 */
 			if (status == 0 && version.contains(REQUIRED_VERSION)) {
 				return true;

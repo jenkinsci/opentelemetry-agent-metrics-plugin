@@ -153,26 +153,30 @@ default even if it reports the required version. To use a trusted custom build, 
 If that is not possible, the controller-only checksum opt-out below is available, but removes the integrity check.
 Executables on the `PATH`, including custom builds, must report the exact version required by this plugin.
 
+**When you update the plugin**, check whether its required versions changed. If so, replace the executables wherever you
+provide them: on the agents' `PATH`, on the download server, or under `$JENKINS_HOME/opentelemetry-agent-metrics`. The
+release notes list the required versions and any breaking changes.
+
 #### Example
 
 When running build agents on Linux amd64 and Mac Os arm64, then either
 
-* install on the `PATH` of any mac agents: `otelcol-contrib` (from `otelcol-contrib_0.135.0_darwin_arm64`) and `node_exporter` (from `node_exporter-1.9.1.darwin-arm64`)
-  and on the `PATH` of any Linux agents: `otelcol-contrib` (from `otelcol-contrib_0.135.0_linux_amd64`) and `node_exporter` (from `node_exporter-1.9.1.linux-amd64`)
+* install on the `PATH` of any mac agents: `otelcol-contrib` (from `otelcol-contrib_0.167.0_darwin_arm64`) and `node_exporter` (from `node_exporter-1.13.1.darwin-arm64`)
+  and on the `PATH` of any Linux agents: `otelcol-contrib` (from `otelcol-contrib_0.167.0_linux_amd64`) and `node_exporter` (from `node_exporter-1.13.1.linux-amd64`)
 
 * setup a web server (or S3 bucket) serving:
-  * https://example.com/base-url/node_exporter-1.9.1.darwin-arm64
-  * https://example.com/base-url/node_exporter-1.9.1.linux-amd64
-  * https://example.com/base-url/otelcol-contrib_0.135.0_darwin_arm64
-  * https://example.com/base-url/otelcol-contrib_0.135.0_linux_amd64
+  * https://example.com/base-url/node_exporter-1.13.1.darwin-arm64
+  * https://example.com/base-url/node_exporter-1.13.1.linux-amd64
+  * https://example.com/base-url/otelcol-contrib_0.167.0_darwin_arm64
+  * https://example.com/base-url/otelcol-contrib_0.167.0_linux_amd64
 
   and configure `https://example.com/base-url` as the base URL in the plugin option.
 
 * Save the executables under the JENKINS_HOME:
-  * `$JENKINS_HOME/opentelemetry-agent-metrics/node_exporter-1.9.1.darwin-arm64`
-  * `$JENKINS_HOME/opentelemetry-agent-metrics/node_exporter-1.9.1.linux-amd64`
-  * `$JENKINS_HOME/opentelemetry-agent-metrics/otelcol-contrib_0.135.0_darwin_arm64`
-  * `$JENKINS_HOME/opentelemetry-agent-metrics/otelcol-contrib_0.135.0_linux_amd64`
+  * `$JENKINS_HOME/opentelemetry-agent-metrics/node_exporter-1.13.1.darwin-arm64`
+  * `$JENKINS_HOME/opentelemetry-agent-metrics/node_exporter-1.13.1.linux-amd64`
+  * `$JENKINS_HOME/opentelemetry-agent-metrics/otelcol-contrib_0.167.0_darwin_arm64`
+  * `$JENKINS_HOME/opentelemetry-agent-metrics/otelcol-contrib_0.167.0_linux_amd64`
 
 #### Binary cache on agents
 
@@ -223,6 +227,22 @@ Earlier versions needed `--set=exporters.otlp.tls.insecure=true` in `ocAdditiona
 **Otel-contrib default additional options** for plaintext gRPC. This option is no longer needed. It only applies to
 the gRPC exporter: remove it before switching `OTEL_EXPORTER_OTLP_PROTOCOL` to an HTTP protocol, otherwise the collector
 may fail to start (onMonit prints a warning in the build log).
+
+### (Optional) EC2 resource attributes
+
+The built-in collector template only runs the `system` resource detector. To also add the EC2 attributes, such as
+`cloud.region` and `host.id`, set this in `ocAdditionalOptions` or in the global setting
+**Otel-contrib default additional options**:
+
+```
+--set=processors.resourcedetection.detectors=[system,ec2]
+```
+
+* Keep `system` in the list: the option replaces the whole list.
+* Don't put spaces in the value.
+* A step with its own `ocAdditionalOptions` doesn't use the global default, so add the option there too.
+* If the `ec2` detector fails, the collector does not start. This can happen when the metadata service answers but
+  the identity document request fails, for example behind a filtering metadata proxy.
 
 ## Using the plugin in Jenkins Pipeline
 

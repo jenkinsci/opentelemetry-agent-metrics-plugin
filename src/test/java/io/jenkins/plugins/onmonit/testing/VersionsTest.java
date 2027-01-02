@@ -10,7 +10,7 @@ class VersionsTest {
 
     @Test
     void readsVersionFromResourceFilename() {
-        assertThat(Versions.of(ResourceUtil.getOtelFilename("linux", true))).isEqualTo("0.135.0");
+        assertThat(Versions.of(ResourceUtil.getOtelFilename("linux", true))).isEqualTo("0.167.0");
     }
 
     @Test

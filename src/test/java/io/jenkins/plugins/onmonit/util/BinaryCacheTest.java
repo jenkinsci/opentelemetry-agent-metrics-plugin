@@ -148,7 +148,7 @@ class BinaryCacheTest {
      */
     @Test
     void exeIsCheckedAsAnExeNextToItsFinalPlaceBeforeItIsInPlace() throws Exception {
-        String filename = "windows_exporter-0.31.3-amd64.exe";
+        String filename = "windows_exporter-0.32.2-amd64.exe";
         Path dir = tmp.resolve("key");
         Path checked = populateRecordingChecked(dir, filename);
         assertThat(checked.getFileName().toString()).endsWith(".tmp.exe");
@@ -163,10 +163,10 @@ class BinaryCacheTest {
     @Test
     void fileWithoutExeExtensionIsCheckedWithoutOne() throws Exception {
         Path dir = tmp.resolve("key");
-        Path checked = populateRecordingChecked(dir, "node_exporter-1.9.1.linux-amd64");
+        Path checked = populateRecordingChecked(dir, "node_exporter-1.13.1.linux-amd64");
         assertThat(checked.getFileName().toString()).startsWith("new").endsWith(".tmp");
         assertThat(checked.getParent()).as("directly in the key directory").isEqualTo(dir);
-        assertThat(names(dir)).containsExactly("node_exporter-1.9.1.linux-amd64");
+        assertThat(names(dir)).containsExactly("node_exporter-1.13.1.linux-amd64");
     }
 
     /** Populates {@code dir/filename} with a file that is checked before it is in place; returns the checked path. */
